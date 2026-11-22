@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,532 @@ func TestParseToolCall(t *testing.T) {
 			command,
 			arguments.Command,
 		)
+	}
+}
+
+func TestParseToolCallJSON(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "valid candidate",
+			content: `{"name":"bash","arguments":{"command":"pwd"}}`,
+		},
+		{
+			name: "duplicate tool name",
+			content: `{
+				"name":"read",
+				"name":"bash",
+				"arguments":{"command":"pwd"}
+			}`,
+			wantError: "duplicate JSON key",
+		},
+		{
+			name: "duplicate arguments field",
+			content: `{
+				"name":"bash",
+				"arguments":{"command":"pwd"},
+				"arguments":{"command":"ls"}
+			}`,
+			wantError: "duplicate JSON key",
+		},
+		{
+			name: "duplicate key inside arguments",
+			content: `{
+				"name":"bash",
+				"arguments":{
+					"command":"pwd",
+					"command":"ls"
+				}
+			}`,
+			wantError: "duplicate JSON key",
+		},
+		{
+			name:      "null candidate",
+			content:   `null`,
+			wantError: "expected JSON object",
+		},
+		{
+			name:      "array candidate",
+			content:   `[]`,
+			wantError: "expected JSON object",
+		},
+		{
+			name: "trailing JSON document",
+			content: `{"name":"bash","arguments":{}}` +
+				`{"name":"read","arguments":{}}`,
+			wantError: "unexpected trailing JSON token",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, err := parseToolCall(tt.content)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if candidate == nil {
+					t.Fatal("expected a parsed candidate")
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if candidate != nil {
+					t.Error("rejected candidate must be nil")
+				}
+			}
+
+			t.Log("Parsing behaved as expected")
+		})
+	}
+}
+
+func TestValidateRawToolCall(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "valid fields",
+			content: `{"name":"bash","arguments":{}}`,
+		},
+		{
+			name:      "capitalized name",
+			content:   `{"Name":"bash","arguments":{}}`,
+			wantError: `unsupported tool call field: "Name"`,
+		},
+		{
+			name:      "uppercase name",
+			content:   `{"NAME":"bash","arguments":{}}`,
+			wantError: `unsupported tool call field: "NAME"`,
+		},
+		{
+			name:      "capitalized arguments",
+			content:   `{"name":"bash","Arguments":{}}`,
+			wantError: `unsupported tool call field: "Arguments"`,
+		},
+		{
+			name: "ambiguous field names",
+			content: `{
+				"name":"read",
+				"Name":"bash",
+				"arguments":{}
+			}`,
+			wantError: `unsupported tool call field: "Name"`,
+		},
+		{
+			name: "unknown field",
+			content: `{
+				"name":"bash",
+				"arguments":{},
+				"id":"call_001"
+			}`,
+			wantError: `unsupported tool call field: "id"`,
+		},
+		{
+			name: "capitalized argument property",
+			content: `{
+				"name":"read",
+				"arguments":{"FileName":"main.go"}
+			}`,
+		},
+		{
+			name:      "null candidate",
+			content:   `null`,
+			wantError: "tool call must be a JSON object",
+		},
+		{
+			name:      "array candidate",
+			content:   `[]`,
+			wantError: "invalid tool call object",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRawToolCall(
+				json.RawMessage(tt.content),
+			)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Log("Validation behaved as expected")
+		})
+	}
+}
+
+func TestParseToolCallFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "valid candidate",
+			content: `{"name":"bash","arguments":{}}`,
+		},
+		{
+			name:      "capitalized name",
+			content:   `{"Name":"bash","arguments":{}}`,
+			wantError: `unsupported tool call field: "Name"`,
+		},
+		{
+			name:      "capitalized arguments",
+			content:   `{"name":"bash","Arguments":{}}`,
+			wantError: `unsupported tool call field: "Arguments"`,
+		},
+		{
+			name: "ambiguous name",
+			content: `{
+				"name":"read",
+				"Name":"bash",
+				"arguments":{}
+			}`,
+			wantError: `unsupported tool call field: "Name"`,
+		},
+		{
+			name: "unknown field",
+			content: `{
+				"name":"bash",
+				"arguments":{},
+				"type":"function"
+			}`,
+			wantError: `unsupported tool call field: "type"`,
+		},
+		{
+			name: "valid capitalized argument property",
+			content: `{
+				"name":"read",
+				"arguments":{"FileName":"main.go"}
+			}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, err := parseToolCall(tt.content)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if candidate == nil {
+					t.Fatal("expected a parsed candidate")
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if candidate != nil {
+					t.Error("rejected candidate must be nil")
+				}
+			}
+
+			t.Log("Parsing behaved as expected")
+		})
+	}
+}
+
+func TestValidateRawToolCallMandatoryFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "valid candidate",
+			content: `{"name":"bash","arguments":{}}`,
+		},
+		{
+			name:      "empty candidate",
+			content:   `{}`,
+			wantError: `missing mandatory tool call field: "name"`,
+		},
+		{
+			name:      "missing name",
+			content:   `{"arguments":{}}`,
+			wantError: `missing mandatory tool call field: "name"`,
+		},
+		{
+			name:      "missing arguments",
+			content:   `{"name":"bash"}`,
+			wantError: `missing mandatory tool call field: "arguments"`,
+		},
+		{
+			name:      "null name",
+			content:   `{"name":null,"arguments":{}}`,
+			wantError: `tool call field "name" must not be null`,
+		},
+		{
+			name:      "null arguments",
+			content:   `{"name":"bash","arguments":null}`,
+			wantError: `tool call field "arguments" must not be null`,
+		},
+		{
+			name:    "empty name",
+			content: `{"name":"","arguments":{}}`,
+		},
+		{
+			name:    "empty arguments object",
+			content: `{"name":"bash","arguments":{}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRawToolCall(
+				json.RawMessage(tt.content),
+			)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Log("Validation behaved as expected")
+		})
+	}
+}
+
+func TestParseToolCallMandatoryFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:      "missing name",
+			content:   `{"arguments":{}}`,
+			wantError: `missing mandatory tool call field: "name"`,
+		},
+		{
+			name:      "missing arguments",
+			content:   `{"name":"bash"}`,
+			wantError: `missing mandatory tool call field: "arguments"`,
+		},
+		{
+			name:      "null name",
+			content:   `{"name":null,"arguments":{}}`,
+			wantError: `tool call field "name" must not be null`,
+		},
+		{
+			name:      "null arguments",
+			content:   `{"name":"bash","arguments":null}`,
+			wantError: `tool call field "arguments" must not be null`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, err := parseToolCall(tt.content)
+
+			if err == nil {
+				t.Fatalf(
+					"expected error containing %q",
+					tt.wantError,
+				)
+			}
+
+			if !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if candidate != nil {
+				t.Fatal("rejected candidate must be nil")
+			}
+
+			t.Logf("Candidate correctly rejected: %v", err)
+		})
+	}
+}
+
+func TestValidateRawToolCallFieldTypes(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "valid field types",
+			content: `{"name":"bash","arguments":{"command":"pwd"}}`,
+		},
+		{
+			name:    "empty name",
+			content: `{"name":"","arguments":{}}`,
+		},
+		{
+			name:      "numeric name",
+			content:   `{"name":42,"arguments":{}}`,
+			wantError: "invalid tool call name",
+		},
+		{
+			name:      "boolean name",
+			content:   `{"name":true,"arguments":{}}`,
+			wantError: "invalid tool call name",
+		},
+		{
+			name:      "object name",
+			content:   `{"name":{},"arguments":{}}`,
+			wantError: "invalid tool call name",
+		},
+		{
+			name:      "array name",
+			content:   `{"name":[],"arguments":{}}`,
+			wantError: "invalid tool call name",
+		},
+		{
+			name:      "array arguments",
+			content:   `{"name":"bash","arguments":[]}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:      "string arguments",
+			content:   `{"name":"bash","arguments":"pwd"}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:      "numeric arguments",
+			content:   `{"name":"bash","arguments":42}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:      "boolean arguments",
+			content:   `{"name":"bash","arguments":true}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:    "empty argument object",
+			content: `{"name":"bash","arguments":{}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRawToolCall(
+				json.RawMessage(tt.content),
+			)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Log("Validation behaved as expected")
+		})
+	}
+}
+
+func TestParseToolCallFieldTypes(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:      "numeric name",
+			content:   `{"name":42,"arguments":{}}`,
+			wantError: "invalid tool call name",
+		},
+		{
+			name:      "array arguments",
+			content:   `{"name":"bash","arguments":[]}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:      "string arguments",
+			content:   `{"name":"bash","arguments":"pwd"}`,
+			wantError: "invalid tool call arguments",
+		},
+		{
+			name:      "boolean arguments",
+			content:   `{"name":"bash","arguments":true}`,
+			wantError: "invalid tool call arguments",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate, err := parseToolCall(tt.content)
+
+			if err == nil {
+				t.Fatalf(
+					"expected error containing %q",
+					tt.wantError,
+				)
+			}
+
+			if !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if candidate != nil {
+				t.Fatal("rejected candidate must be nil")
+			}
+
+			t.Logf("Candidate correctly rejected: %v", err)
+		})
 	}
 }

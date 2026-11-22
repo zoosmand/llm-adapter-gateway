@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 )
+
+const maxJSONDepth = 64
 
 type JSONSchema struct {
 	Type                 string                `json:"type"`
@@ -17,6 +20,10 @@ type JSONSchema struct {
 }
 
 func parseSchema(data json.RawMessage) (*JSONSchema, error) {
+	if err := validateUniqueObjectKeys(data); err != nil {
+	return nil, fmt.Errorf("invalid schema JSON: %w", err)
+	}
+	
 	if err := validateRawSchema(data); err != nil {
 		return nil, err
 	}
@@ -412,7 +419,7 @@ func validateRawSchema(data json.RawMessage) error {
 		if err := validateSchemaKeyword(name); err != nil {
 			return err
 		}
-		
+
 		if bytes.Equal(
 			bytes.TrimSpace(value),
 			[]byte("null"),
@@ -479,4 +486,142 @@ func validateSchemaKeyword(name string) error {
 			name,
 		)
 	}
+}
+
+func validateUniqueObjectKeys(data json.RawMessage) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+
+	decoder.UseNumber()
+
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+
+	if token != json.Delim('{') {
+		return fmt.Errorf("expected JSON object")
+	}
+
+	if err := walkJSONObject(decoder, 1); err != nil {
+		return err
+	}
+
+	token, err = decoder.Token()
+
+	if err == io.EOF {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("invalid trailing JSON data: %w", err)
+	}
+
+	return fmt.Errorf("unexpected trailing JSON token: %v", token)
+}
+
+func walkJSONObject(decoder *json.Decoder, depth int) error {
+	seen := make(map[string]struct{})
+
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+
+		key, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("expected JSON object key")
+		}
+
+		if _, exists := seen[key]; exists {
+			return fmt.Errorf("duplicate JSON key: %q", key)
+		}
+
+		seen[key] = struct{}{}
+
+		// var value json.RawMessage
+
+		// if err := decoder.Decode(&value); err != nil {
+		// 	return fmt.Errorf("invalid value for key %q: %w", key, err)
+		// }
+		if err := walkJSONValue(decoder, depth); err != nil {
+			return fmt.Errorf(
+				"invalid value for key %q: %w",
+				key,
+				err,
+			)
+		}
+	}
+
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+
+	if token != json.Delim('}') {
+		return fmt.Errorf("expected closing object delimiter")
+	}
+
+	return nil
+}
+
+func walkJSONValue(decoder *json.Decoder, depth int) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+
+	delimiter, ok := token.(json.Delim)
+
+	if !ok {
+		return nil
+	}
+
+	if depth >= maxJSONDepth {
+		return fmt.Errorf(
+			"maximum JSON nesting depth exceeded: %d",
+			maxJSONDepth,
+		)
+	}
+
+	switch delimiter {
+	case '{':
+		return walkJSONObject(decoder, depth+1)
+
+	case '[':
+		return walkJSONArray(decoder, depth+1)
+
+	default:
+		return fmt.Errorf(
+			"unexpected JSON delimiter: %q",
+			delimiter,
+		)
+	}
+}
+
+func walkJSONArray(decoder *json.Decoder, depth int) error {
+	index := 0
+
+	for decoder.More() {
+		if err := walkJSONValue(decoder, depth); err != nil {
+			return fmt.Errorf(
+				"array item [%d]: %w",
+				index,
+				err,
+			)
+		}
+
+		index++
+	}
+
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+
+	if token != json.Delim(']') {
+		return fmt.Errorf("expected closing array delimiter")
+	}
+
+	return nil
 }

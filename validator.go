@@ -81,6 +81,10 @@ func validateToolArguments(candidate *ToolCallCandidate) error {
 		return fmt.Errorf("missing tool arguments")
 	}
 
+	if err := validateUniqueObjectKeys(candidate.Arguments); err != nil {
+		return fmt.Errorf("invalid arguments JSON: %w", err)
+	}
+
 	var arguments map[string]json.RawMessage
 
 	if err := json.Unmarshal(candidate.Arguments, &arguments); err != nil {
@@ -126,15 +130,25 @@ func validateToolSchema(
 		candidate.Name,
 		request,
 	)
-
 	if err != nil {
 		return err
 	}
 
 	schema, err := parseSchema(definition.Parameters)
-
 	if err != nil {
 		return fmt.Errorf("cannot parse tool schema: %w", err)
+	}
+
+	if err := validateSchema(schema); err != nil {
+		return fmt.Errorf("invalid tool schema: %w", err)
+	}
+
+	if schema.Type != "object" {
+		return fmt.Errorf(
+			"tool schema must have root type %q, received %q",
+			"object",
+			schema.Type,
+		)
 	}
 
 	log.Printf(

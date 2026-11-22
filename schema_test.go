@@ -1,8 +1,10 @@
 package main
 
 import (
-	"encoding/json"
-	"testing"
+    "encoding/json"
+    "io"
+    "strings"
+    "testing"
 )
 
 func TestAdditionalProperties(t *testing.T) {
@@ -1083,6 +1085,577 @@ func TestValidateSchemaKeyword(t *testing.T) {
 					err,
 				)
 			}
+		})
+	}
+}
+
+func TestExploreJSONTokens(t *testing.T) {
+    data := `{
+        "type": "integer",
+        "type": "string"
+    }`
+
+    decoder := json.NewDecoder(
+        strings.NewReader(data),
+    )
+
+    for {
+        token, err := decoder.Token()
+
+        if err == io.EOF {
+            break
+        }
+
+        if err != nil {
+            t.Fatal(err)
+        }
+
+        t.Logf("Token: %v, Go type: %T", token, token)
+    }
+}
+
+func TestExploreJSONObject(t *testing.T) {
+	data := `{
+		"type": "integer",
+		"type": "string",
+		"description": "Example schema"
+	}`
+
+	decoder := json.NewDecoder(
+		strings.NewReader(data),
+	)
+
+	// Read the opening delimiter.
+	token, err := decoder.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("Opening delimiter: %v", token)
+
+	// Read the object members.
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var value json.RawMessage
+
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Logf("Key: %v, Value: %s", key, value)
+	}
+
+	// Read the closing delimiter.
+	token, err = decoder.Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("Closing delimiter: %v", token)
+}
+
+func TestValidateUniqueObjectKeys(t *testing.T) {
+	tests := []struct {
+		name      string
+		data      string
+		wantError bool
+	}{
+		{
+			name:      "empty object",
+			data:      `{}`,
+			wantError: false,
+		},
+		{
+			name:      "unique keys",
+			data:      `{"type":"string","description":"Example"}`,
+			wantError: false,
+		},
+		{
+			name:      "duplicate keys",
+			data:      `{"type":"integer","type":"string"}`,
+			wantError: true,
+		},
+		{
+			name:      "duplicate keys with identical values",
+			data:      `{"type":"string","type":"string"}`,
+			wantError: true,
+		},
+		{
+			name:      "identical values with different keys",
+			data:      `{"first":"string","second":"string"}`,
+			wantError: false,
+		},
+		{
+			name:      "key identical to value",
+			data:      `{"type":"type"}`,
+			wantError: false,
+		},
+		{
+			name:      "case sensitive keys",
+			data:      `{"name":"first","Name":"second"}`,
+			wantError: false,
+		},
+		{
+			name:      "escaped duplicate key",
+			data:      `{"type":"string","\u0074ype":"integer"}`,
+			wantError: true,
+		},
+		{
+			name:      "array instead of object",
+			data:      `[]`,
+			wantError: true,
+		},
+		{
+			name:      "null instead of object",
+			data:      `null`,
+			wantError: true,
+		},
+		{
+			name:      "malformed object",
+			data:      `{"type":`,
+			wantError: true,
+		},
+		{
+			name:      "trailing whitespace",
+			data:      "{\"type\":\"string\"} \n\t",
+			wantError: false,
+		},
+		{
+			name:      "trailing object",
+			data:      `{"type":"string"} {}`,
+			wantError: true,
+		},
+		{
+			name:      "trailing array",
+			data:      `{"type":"string"} []`,
+			wantError: true,
+		},
+		{
+			name:      "trailing scalar",
+			data:      `{"type":"string"} true`,
+			wantError: true,
+		},
+		{
+			name:      "trailing malformed data",
+			data:      `{"type":"string"} garbage`,
+			wantError: true,
+		},	
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateUniqueObjectKeys(
+				json.RawMessage(tt.data),
+			)
+
+			t.Logf("Unique key validation result: %v", err)
+
+			if (err != nil) != tt.wantError {
+				t.Errorf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+		})
+	}
+}
+
+func TestValidateUniqueObjectKeysRecursive(t *testing.T) {
+	tests := []struct {
+		name      string
+		data      string
+		wantError bool
+	}{
+		{
+			name:      "valid nested object",
+			data:      `{"file":{"path":"main.go","line":42}}`,
+			wantError: false,
+		},
+		{
+			name:      "duplicate nested key",
+			data:      `{"file":{"path":"main.go","path":"schema.go"}}`,
+			wantError: true,
+		},
+		{
+			name:      "same key at different levels",
+			data:      `{"name":"outer","child":{"name":"inner"}}`,
+			wantError: false,
+		},
+		{
+			name:      "same key in sibling objects",
+			data:      `{"first":{"name":"one"},"second":{"name":"two"}}`,
+			wantError: false,
+		},
+		{
+			name:      "valid array of objects",
+			data:      `{"files":[{"path":"main.go"},{"path":"schema.go"}]}`,
+			wantError: false,
+		},
+		{
+			name:      "duplicate key inside array",
+			data:      `{"files":[{"path":"main.go","path":"schema.go"}]}`,
+			wantError: true,
+		},
+		{
+			name:      "duplicate key inside nested arrays",
+			data:      `{"items":[[{"id":1,"id":2}]]}`,
+			wantError: true,
+		},
+		{
+			name:      "array with scalar values",
+			data:      `{"items":[1,"hello",true,false,null]}`,
+			wantError: false,
+		},
+		{
+			name:      "empty nested containers",
+			data:      `{"object":{},"array":[]}`,
+			wantError: false,
+		},
+		{
+			name:      "large numeric value",
+			data:      `{"number":1e1000}`,
+			wantError: false,
+		},
+		{
+			name:      "malformed nested object",
+			data:      `{"file":{"path":"main.go"}`,
+			wantError: true,
+		},
+		{
+			name:      "malformed nested array",
+			data:      `{"items":[1,2,]}`,
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateUniqueObjectKeys(
+				json.RawMessage(tt.data),
+			)
+
+			t.Logf("Recursive validation result: %v", err)
+
+			if (err != nil) != tt.wantError {
+				t.Errorf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+		})
+	}
+}
+
+func TestValidateJSONDepth(t *testing.T) {
+	tests := []struct {
+		name      string
+		depth     int
+		wantError bool
+	}{
+		{
+			name:      "root object",
+			depth:     1,
+			wantError: false,
+		},
+		{
+			name:      "below maximum depth",
+			depth:     maxJSONDepth - 1,
+			wantError: false,
+		},
+		{
+			name:      "exact maximum depth",
+			depth:     maxJSONDepth,
+			wantError: false,
+		},
+		{
+			name:      "above maximum depth",
+			depth:     maxJSONDepth + 1,
+			wantError: true,
+		},
+		{
+			name:      "excessive depth",
+			depth:     1000,
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := strings.Repeat(`{"child":`, tt.depth) +
+				`42` +
+				strings.Repeat(`}`, tt.depth)
+
+			err := validateUniqueObjectKeys(
+				json.RawMessage(data),
+			)
+
+			t.Logf("Depth: %d, result: %v", tt.depth, err)
+
+			if (err != nil) != tt.wantError {
+				t.Errorf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+
+			if tt.wantError && err != nil {
+				if !strings.Contains(
+					err.Error(),
+					"maximum JSON nesting depth exceeded",
+				) {
+					t.Errorf("unexpected error: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateJSONContainerDepth(t *testing.T) {
+	tests := []struct {
+		name      string
+		data      string
+		wantError bool
+	}{
+		{
+			name: "array at maximum depth",
+			data: `{"items":` +
+				strings.Repeat("[", maxJSONDepth-1) +
+				`42` +
+				strings.Repeat("]", maxJSONDepth-1) +
+				`}`,
+			wantError: false,
+		},
+		{
+			name: "array above maximum depth",
+			data: `{"items":` +
+				strings.Repeat("[", maxJSONDepth) +
+				`42` +
+				strings.Repeat("]", maxJSONDepth) +
+				`}`,
+			wantError: true,
+		},
+		{
+			name: "mixed containers at maximum depth",
+			data: strings.Repeat(
+				`{"items":[`, maxJSONDepth/2,
+			) +
+				`42` +
+				strings.Repeat(`]}`, maxJSONDepth/2),
+			wantError: false,
+		},
+		{
+			name: "mixed containers above maximum depth",
+			data: strings.Repeat(
+				`{"items":[`, maxJSONDepth/2,
+			) +
+				`{}` +
+				strings.Repeat(`]}`, maxJSONDepth/2),
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateUniqueObjectKeys(
+				json.RawMessage(tt.data),
+			)
+
+			if (err != nil) != tt.wantError {
+				t.Fatalf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+
+			if tt.wantError {
+				if !strings.Contains(
+					err.Error(),
+					"maximum JSON nesting depth exceeded",
+				) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Log("Validation behaved as expected")
+		})
+	}
+}
+
+func TestParseSchemaJSONValidation(t *testing.T) {
+	tests := []struct {
+		name      string
+		data      string
+		wantError bool
+	}{
+		{
+			name:      "valid schema",
+			data:      `{"type":"string"}`,
+			wantError: false,
+		},
+		{
+			name:      "duplicate root keyword",
+			data:      `{"type":"string","type":"integer"}`,
+			wantError: true,
+		},
+		{
+			name: "duplicate property name",
+			data: `{
+				"type":"object",
+				"properties":{
+					"command":{"type":"string"},
+					"command":{"type":"integer"}
+				}
+			}`,
+			wantError: true,
+		},
+		{
+			name: "duplicate nested keyword",
+			data: `{
+				"type":"object",
+				"properties":{
+					"command":{
+						"type":"string",
+						"type":"integer"
+					}
+				}
+			}`,
+			wantError: true,
+		},
+		{
+			name: "duplicate additional properties keyword",
+			data: `{
+				"type":"object",
+				"additionalProperties":{
+					"type":"string",
+					"type":"integer"
+				}
+			}`,
+			wantError: true,
+		},
+		{
+			name: "duplicate items keyword",
+			data: `{
+				"type":"array",
+				"items":{
+					"type":"string",
+					"type":"integer"
+				}
+			}`,
+			wantError: true,
+		},
+		{
+			name: "valid repeated keywords in separate objects",
+			data: `{
+				"type":"object",
+				"properties":{
+					"command":{"type":"string"},
+					"timeout":{"type":"integer"}
+				}
+			}`,
+			wantError: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			schema, err := parseSchema(
+				json.RawMessage(tt.data),
+			)
+
+			t.Logf("Schema parsing result: %v", err)
+
+			if (err != nil) != tt.wantError {
+				t.Fatalf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+
+			if tt.wantError {
+				if schema != nil {
+					t.Error("rejected schema must be nil")
+				}
+
+				if !strings.Contains(
+					err.Error(),
+					"duplicate JSON key",
+				) {
+					t.Errorf("unexpected error: %v", err)
+				}
+			} else if schema == nil {
+				t.Error("expected a parsed schema")
+			}
+		})
+	}
+}
+
+func TestParseSchemaDepth(t *testing.T) {
+	tests := []struct {
+		name      string
+		depth     int
+		wantError bool
+	}{
+		{
+			name:      "schema at maximum depth",
+			depth:     maxJSONDepth,
+			wantError: false,
+		},
+		{
+			name:      "schema above maximum depth",
+			depth:     maxJSONDepth + 1,
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := strings.Repeat(
+				`{"type":"array","items":`,
+				tt.depth-1,
+			) +
+				`{"type":"integer"}` +
+				strings.Repeat(`}`, tt.depth-1)
+
+			schema, err := parseSchema(
+				json.RawMessage(data),
+			)
+
+			if (err != nil) != tt.wantError {
+				t.Fatalf(
+					"wantError=%t, received error: %v",
+					tt.wantError,
+					err,
+				)
+			}
+
+			if tt.wantError {
+				if schema != nil {
+					t.Error("rejected schema must be nil")
+				}
+
+				if !strings.Contains(
+					err.Error(),
+					"maximum JSON nesting depth exceeded",
+				) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else if schema == nil {
+				t.Error("expected a parsed schema")
+			}
+
+			t.Logf(
+				"Schema depth %d: validation behaved as expected",
+				tt.depth,
+			)
 		})
 	}
 }
