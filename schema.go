@@ -17,10 +17,16 @@ type JSONSchema struct {
 }
 
 func parseSchema(data json.RawMessage) (*JSONSchema, error) {
-	var schema JSONSchema
-
-	if err := json.Unmarshal(data, &schema); err != nil {
+	if err := validateRawSchema(data); err != nil {
 		return nil, err
+	}
+		var schema JSONSchema
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&schema); err != nil {
+		return nil, fmt.Errorf("invalid or unsupported schema: %w", err)
 	}
 
 	return &schema, nil
@@ -162,10 +168,35 @@ func validateAdditionalProperties(
 		}
 
 	default:
-		return fmt.Errorf(
-			"unsupported additionalProperties constraint: %s",
-			policy,
-		)
+		if len(policy) == 0 || policy[0] != '{' {
+			return fmt.Errorf(
+				"invalid additionalProperties constraint: %s",
+				policy,
+			)
+		}
+
+		additionalSchema, err := parseSchema(policy)
+
+		if err != nil {
+			return fmt.Errorf(
+				"cannot parse additional properties schema: %w",
+				err,
+			)
+		}
+
+		for name, value := range arguments {
+			if _, exists := schema.Properties[name]; exists {
+				continue
+			}
+
+			if err := validateValue(additionalSchema, value); err != nil {
+				return fmt.Errorf(
+					"additional property %q: %w",
+					name,
+					err,
+				)
+			}
+		}
 	}
 
 	return nil
@@ -211,8 +242,241 @@ func validateValue(
 		}
 
 		return validateObject(schema, arguments)
+	
+	case "array":
+		return validateArray(schema, value)
 
 	default:
 		return nil
+	}
+}
+
+func validateArray(
+	schema *JSONSchema,
+	value json.RawMessage,
+) error {
+	if schema == nil {
+		return fmt.Errorf("missing JSON schema")
+	}
+
+	var items []json.RawMessage
+
+	if err := json.Unmarshal(value, &items); err != nil {
+		return fmt.Errorf("cannot decode array: %w", err)
+	}
+
+	if items == nil {
+		return fmt.Errorf("expected JSON array")
+	}
+
+	if schema.Items == nil {
+		return nil
+	}
+
+	for index, item := range items {
+		if err := validateValue(schema.Items, item); err != nil {
+			return fmt.Errorf("array item [%d]: %w", index, err)
+		}
+	}
+
+	return nil
+}
+
+func validateSchema(schema *JSONSchema) error {
+	if err := validateSchemaType(schema); err != nil {
+		return err
+	}
+
+	if err := validateSchemaStructure(schema); err != nil {
+		return err
+	}
+
+	// Inspect declared property schemas.
+	for name, property := range schema.Properties {
+		if err := validateSchema(&property); err != nil {
+			return fmt.Errorf(
+				"property schema %q: %w",
+				name,
+				err,
+			)
+		}
+	}
+
+	// Inspect array item schema.
+	if schema.Items != nil {
+		if err := validateSchema(schema.Items); err != nil {
+			return fmt.Errorf("items schema: %w", err)
+		}
+	}
+
+	// Inspect additional properties schema.
+	policy := bytes.TrimSpace(schema.AdditionalProperties)
+
+	switch string(policy) {
+	case "", "true", "false":
+		return nil
+
+	default:
+		if policy[0] != '{' {
+			return fmt.Errorf(
+				"invalid additionalProperties constraint: %s",
+				policy,
+			)
+		}
+
+		additionalSchema, err := parseSchema(policy)
+
+		if err != nil {
+			return fmt.Errorf(
+				"additionalProperties schema: %w",
+				err,
+			)
+		}
+
+		if err := validateSchema(additionalSchema); err != nil {
+			return fmt.Errorf(
+				"additionalProperties schema: %w",
+				err,
+			)
+		}
+	}
+
+	return nil
+}
+
+func validateSchemaType(schema *JSONSchema) error {
+	if schema == nil {
+		return fmt.Errorf("missing JSON schema")
+	}
+
+	switch schema.Type {
+	case "",
+		"string",
+		"boolean",
+		"number",
+		"integer",
+		"object",
+		"array",
+		"null":
+		return nil
+
+	default:
+		return fmt.Errorf(
+			"unsupported JSON schema type: %q",
+			schema.Type,
+		)
+	}
+}
+
+func validateSchemaStructure(schema *JSONSchema) error {
+	if schema == nil {
+		return fmt.Errorf("missing JSON schema")
+	}
+
+	hasObjectConstraints :=
+		schema.Properties != nil ||
+			schema.Required != nil ||
+			len(schema.AdditionalProperties) > 0
+
+	if hasObjectConstraints && schema.Type != "object" {
+		return fmt.Errorf(
+			"object constraints require type %q, received %q",
+			"object",
+			schema.Type,
+		)
+	}
+
+	if schema.Items != nil && schema.Type != "array" {
+		return fmt.Errorf(
+			"items constraint requires type %q, received %q",
+			"array",
+			schema.Type,
+		)
+	}
+
+	return nil
+}
+
+func validateRawSchema(data json.RawMessage) error {
+	var fields map[string]json.RawMessage
+
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return fmt.Errorf("invalid schema object: %w", err)
+	}
+
+	if fields == nil {
+		return fmt.Errorf("schema must be a JSON object")
+	}
+
+	for name, value := range fields {
+		if err := validateSchemaKeyword(name); err != nil {
+			return err
+		}
+		
+		if bytes.Equal(
+			bytes.TrimSpace(value),
+			[]byte("null"),
+		) {
+			return fmt.Errorf(
+				"schema keyword %q must not be null",
+				name,
+			)
+		}
+	}
+
+	if rawType, exists := fields["type"]; exists {
+		var schemaType string
+
+		if err := json.Unmarshal(rawType, &schemaType); err != nil {
+			return fmt.Errorf("invalid schema type: %w", err)
+		}
+
+		if schemaType == "" {
+			return fmt.Errorf("explicit schema type must not be empty")
+		}
+	}
+
+		if rawProperties, exists := fields["properties"]; exists {
+		var properties map[string]json.RawMessage
+
+		if err := json.Unmarshal(rawProperties, &properties); err != nil {
+			return fmt.Errorf("invalid properties object: %w", err)
+		}
+
+		for name, property := range properties {
+			if err := validateRawSchema(property); err != nil {
+				return fmt.Errorf(
+					"raw property schema %q: %w",
+					name,
+					err,
+				)
+			}
+		}
+	}
+
+	if rawItems, exists := fields["items"]; exists {
+		if err := validateRawSchema(rawItems); err != nil {
+			return fmt.Errorf("raw items schema: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func validateSchemaKeyword(name string) error {
+	switch name {
+	case "type",
+		"description",
+		"properties",
+		"required",
+		"additionalProperties",
+		"items":
+		return nil
+
+	default:
+		return fmt.Errorf(
+			"unsupported schema keyword: %q",
+			name,
+		)
 	}
 }
