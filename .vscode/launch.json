@@ -11,6 +11,13 @@
             "request": "launch",
             "mode": "auto",
             "program": "${workspaceFolder}",
+        },
+        {
+            "name": "Test Package",
+            "type": "go",
+            "request": "launch",
+            "mode": "test",
+            "program": "${workspaceFolder}",
         }
     ]
 }
