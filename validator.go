@@ -167,36 +167,11 @@ func validateToolSchema(
 		)
 	}
 
-	var arguments map[string]json.RawMessage
-
-	if err := json.Unmarshal(candidate.Arguments, &arguments); err != nil {
-		return fmt.Errorf("cannot decode arguments: %w", err)
+	if err := validateValue(schema, candidate.Arguments); err != nil {
+		return fmt.Errorf("invalid tool arguments: %w", err)
 	}
 
-	if arguments == nil {
-		return fmt.Errorf("arguments must be a JSON object")
-	}
-
-	if err := validateRequiredProperties(schema, arguments); err != nil {
-		return err
-	}
-
-	log.Printf("Required properties validated: %s", candidate.Name)
-
-	if err := validatePropertyTypes(schema, arguments); err != nil {
-		return err
-	}
-
-	log.Printf("Property types validated: %s", candidate.Name)
-
-	if err := validateAdditionalProperties(schema, arguments); err != nil {
-		return err
-	}
-
-	log.Printf(
-		"Additional properties validated: %s",
-		candidate.Name,
-	)
+	log.Printf("Tool schema validation passed: %s", candidate.Name)
 
 	return nil
 }
@@ -215,6 +190,10 @@ func validateCandidate(
 
 	if err := validateToolArguments(candidate); err != nil {
 		return fmt.Errorf("tool arguments: %w", err)
+	}
+	
+	if err := validateToolSchema(candidate, request); err != nil {
+		return fmt.Errorf("tool schema: %w", err)
 	}
 
 	return nil

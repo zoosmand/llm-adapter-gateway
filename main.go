@@ -165,41 +165,20 @@ func modifyResponse(resp *http.Response) error {
 						)
 					}
 
-					// if err := validateToolCall(candidate, request); err != nil {
+					// if err := validateCandidate(candidate, request); err != nil {
 					// 	log.Printf("Tool call rejected: %v", err)
 					// } else {
-					// 	log.Printf("Tool name validated: %s", candidate.Name)
+					// 	log.Printf("Tool call validation passed: %s", candidate.Name)
 
-					// 	if err := validateToolChoice(candidate, request); err != nil {
-					// 		log.Printf("Tool choice rejected: %v", err)
-					// 	} else {
-					// 		log.Printf("Tool choice validated: %s", candidate.Name)
+					// 	if err := validateToolSchema(candidate, request); err != nil {
+					// 		log.Printf("Schema inspection failed: %v", err)
 					// 	}
 					// }
-					// switch {
-					// case validateToolCall(candidate, request) != nil:
-					// 	log.Printf("Tool name rejected")
-
-					// case validateToolChoice(candidate, request) != nil:
-					// 	log.Printf("Tool choice rejected")
-
-					// case validateToolArguments(candidate) != nil:
-					// 	log.Printf("Tool arguments rejected")
-
-					// default:
-					// 	log.Printf("Tool call validation passed: %s", candidate.Name)
-					// }
-					
 					if err := validateCandidate(candidate, request); err != nil {
 						log.Printf("Tool call rejected: %v", err)
 					} else {
 						log.Printf("Tool call validation passed: %s", candidate.Name)
-
-						if err := validateToolSchema(candidate, request); err != nil {
-							log.Printf("Schema inspection failed: %v", err)
-						}
 					}
-
 				}
 			}		
 		}

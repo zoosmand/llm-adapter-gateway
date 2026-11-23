@@ -23,7 +23,7 @@ func parseSchema(data json.RawMessage) (*JSONSchema, error) {
 	if err := validateUniqueObjectKeys(data); err != nil {
 	return nil, fmt.Errorf("invalid schema JSON: %w", err)
 	}
-	
+
 	if err := validateRawSchema(data); err != nil {
 		return nil, err
 	}
@@ -430,6 +430,12 @@ func validateRawSchema(data json.RawMessage) error {
 			)
 		}
 	}
+	
+	if rawRequired, exists := fields["required"]; exists {
+		if err := validateRawRequired(rawRequired); err != nil {
+			return fmt.Errorf("invalid required constraint: %w", err)
+		}
+	}
 
 	if rawType, exists := fields["type"]; exists {
 		var schemaType string
@@ -624,4 +630,29 @@ func walkJSONArray(decoder *json.Decoder, depth int) error {
 	}
 
 	return nil
+}
+
+func validateRawRequired(data json.RawMessage) error {
+    var elements []json.RawMessage
+    if err := json.Unmarshal(data, &elements); err != nil {
+        return fmt.Errorf("invalid required array: %w", err)
+    }
+    if elements == nil {
+        return fmt.Errorf("required must be a JSON array")
+    }
+    seen := make(map[string]struct{})
+    for index, element := range elements {
+        if err := validateJSONType("string", element); err != nil {
+            return fmt.Errorf("required element [%d]: %w", index, err)
+        }
+        var name string
+        if err := json.Unmarshal(element, &name); err != nil {
+            return fmt.Errorf("invalid required element [%d]: %w", index, err)
+        }
+        if _, exists := seen[name]; exists {
+            return fmt.Errorf("duplicate required property: %q", name)
+        }
+        seen[name] = struct{}{}
+    }
+    return nil
 }

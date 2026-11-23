@@ -251,3 +251,214 @@ func TestValidateToolArgumentsJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateToolSchemaArguments(t *testing.T) {
+	request := &ChatCompletionRequest{
+		Tools: []Tool{
+			{
+				Type: "function",
+				Function: ToolDefinition{
+					Name: "bash",
+					Parameters: json.RawMessage(`{
+						"type":"object",
+						"properties":{
+							"command":{"type":"string"},
+							"timeout":{"type":"integer"}
+						},
+						"required":["command"],
+						"additionalProperties":false
+					}`),
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		arguments string
+		wantError string
+	}{
+		{
+			name:      "valid arguments",
+			arguments: `{"command":"pwd","timeout":30}`,
+		},
+		{
+			name:      "valid mandatory argument only",
+			arguments: `{"command":"pwd"}`,
+		},
+		{
+			name:      "missing required property",
+			arguments: `{"timeout":30}`,
+			wantError: `missing required property: "command"`,
+		},
+		{
+			name:      "incorrect command type",
+			arguments: `{"command":42}`,
+			wantError: `property "command"`,
+		},
+		{
+			name:      "incorrect timeout type",
+			arguments: `{"command":"pwd","timeout":"30"}`,
+			wantError: `property "timeout"`,
+		},
+		{
+			name:      "prohibited additional property",
+			arguments: `{"command":"pwd","unexpected":true}`,
+			wantError: `additional property "unexpected" is prohibited`,
+		},
+		{
+			name:      "array instead of object",
+			arguments: `[]`,
+			wantError: `expected JSON type "object"`,
+		},
+		{
+			name:      "null instead of object",
+			arguments: `null`,
+			wantError: `expected JSON type "object"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidate := &ToolCallCandidate{
+				Name:      "bash",
+				Arguments: json.RawMessage(tt.arguments),
+			}
+
+			err := validateToolSchema(candidate, request)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Logf("Validation behaved as expected: %v", err)
+		})
+	}
+}
+
+func TestValidateCandidateComplete(t *testing.T) {
+	request := &ChatCompletionRequest{
+		ToolChoice: json.RawMessage(`"auto"`),
+		Tools: []Tool{
+			{
+				Type: "function",
+				Function: ToolDefinition{
+					Name: "bash",
+					Parameters: json.RawMessage(`{
+						"type":"object",
+						"properties":{
+							"command":{"type":"string"}
+						},
+						"required":["command"],
+						"additionalProperties":false
+					}`),
+				},
+			},
+		},
+	}
+
+	tests := []struct {
+		name       string
+		toolName   string
+		toolChoice string
+		arguments  string
+		wantError  string
+	}{
+		{
+			name:       "valid candidate",
+			toolName:   "bash",
+			toolChoice: `"auto"`,
+			arguments:  `{"command":"pwd"}`,
+		},
+		{
+			name:       "unknown tool",
+			toolName:   "unknown",
+			toolChoice: `"auto"`,
+			arguments:  `{"command":"pwd"}`,
+			wantError:  "tool name:",
+		},
+		{
+			name:       "prohibited tool choice",
+			toolName:   "bash",
+			toolChoice: `"none"`,
+			arguments:  `{"command":"pwd"}`,
+			wantError:  "tool choice:",
+		},
+		{
+			name:       "duplicate argument",
+			toolName:   "bash",
+			toolChoice: `"auto"`,
+			arguments:  `{"command":"pwd","command":"ls"}`,
+			wantError:  "tool arguments:",
+		},
+		{
+			name:       "missing required argument",
+			toolName:   "bash",
+			toolChoice: `"auto"`,
+			arguments:  `{}`,
+			wantError:  "tool schema:",
+		},
+		{
+			name:       "incorrect argument type",
+			toolName:   "bash",
+			toolChoice: `"auto"`,
+			arguments:  `{"command":42}`,
+			wantError:  "tool schema:",
+		},
+		{
+			name:       "unexpected argument",
+			toolName:   "bash",
+			toolChoice: `"auto"`,
+			arguments:  `{"command":"pwd","timeout":30}`,
+			wantError:  "tool schema:",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testRequest := *request
+			testRequest.ToolChoice = json.RawMessage(
+				tt.toolChoice,
+			)
+
+			candidate := &ToolCallCandidate{
+				Name:      tt.toolName,
+				Arguments: json.RawMessage(tt.arguments),
+			}
+
+			err := validateCandidate(candidate, &testRequest)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error prefix %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.HasPrefix(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Logf("Validation behaved as expected: %v", err)
+		})
+	}
+}

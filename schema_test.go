@@ -1659,3 +1659,297 @@ func TestParseSchemaDepth(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateRawRequired(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name:    "empty array",
+			content: `[]`,
+		},
+		{
+			name:    "single property",
+			content: `["command"]`,
+		},
+		{
+			name:    "multiple properties",
+			content: `["command","timeout"]`,
+		},
+		{
+			name:      "duplicate property",
+			content:   `["command","command"]`,
+			wantError: "duplicate required property",
+		},
+		{
+			name:      "null element",
+			content:   `["command",null]`,
+			wantError: "required element [1]",
+		},
+		{
+			name:      "numeric element",
+			content:   `["command",42]`,
+			wantError: "required element [1]",
+		},
+		{
+			name:      "boolean element",
+			content:   `["command",true]`,
+			wantError: "required element [1]",
+		},
+		{
+			name:      "object element",
+			content:   `["command",{}]`,
+			wantError: "required element [1]",
+		},
+		{
+			name:      "array element",
+			content:   `["command",[]]`,
+			wantError: "required element [1]",
+		},
+		{
+			name:    "case sensitive properties",
+			content: `["command","Command"]`,
+		},
+		{
+			name:    "empty property name",
+			content: `[""]`,
+		},
+		{
+			name:      "null required",
+			content:   `null`,
+			wantError: "required must be a JSON array",
+		},
+		{
+			name:      "object instead of array",
+			content:   `{}`,
+			wantError: "invalid required array",
+		},
+		{
+			name:      "escaped duplicate property",
+			content:   `["command","\u0063ommand"]`,
+			wantError: "duplicate required property",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateRawRequired(
+				json.RawMessage(tt.content),
+			)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Logf("Validation behaved as expected: %v", err)
+		})
+	}
+}
+
+func TestParseSchemaRequired(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name: "valid required",
+			content: `{
+				"type":"object",
+				"required":["command"]
+			}`,
+		},
+		{
+			name: "duplicate root required",
+			content: `{
+				"type":"object",
+				"required":["command","command"]
+			}`,
+			wantError: "duplicate required property",
+		},
+		{
+			name: "null root required element",
+			content: `{
+				"type":"object",
+				"required":["command",null]
+			}`,
+			wantError: "required element [1]",
+		},
+		{
+			name: "invalid nested property required",
+			content: `{
+				"type":"object",
+				"properties":{
+					"config":{
+						"type":"object",
+						"required":["host","host"]
+					}
+				}
+			}`,
+			wantError: `raw property schema "config"`,
+		},
+		{
+			name: "invalid array items required",
+			content: `{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"required":["host",null]
+				}
+			}`,
+			wantError: "raw items schema",
+		},
+		{
+			name: "valid nested required",
+			content: `{
+				"type":"object",
+				"required":["config"],
+				"properties":{
+					"config":{
+						"type":"object",
+						"required":["host","port"]
+					}
+				}
+			}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			schema, err := parseSchema(
+				json.RawMessage(tt.content),
+			)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if schema == nil {
+					t.Fatal("expected a valid schema")
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				if schema != nil {
+					t.Fatal("rejected schema must be nil")
+				}
+			}
+
+			t.Logf("Validation behaved as expected: %v", err)
+		})
+	}
+}
+
+func TestValidateSchemaAdditionalRequired(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{
+			name: "valid additional required",
+			content: `{
+				"type":"object",
+				"additionalProperties":{
+					"type":"object",
+					"required":["host","port"]
+				}
+			}`,
+		},
+		{
+			name: "duplicate additional required",
+			content: `{
+				"type":"object",
+				"additionalProperties":{
+					"type":"object",
+					"required":["host","host"]
+				}
+			}`,
+			wantError: "duplicate required property",
+		},
+		{
+			name: "null additional required element",
+			content: `{
+				"type":"object",
+				"additionalProperties":{
+					"type":"object",
+					"required":["host",null]
+				}
+			}`,
+			wantError: "required element [1]",
+		},
+		{
+			name: "numeric additional required element",
+			content: `{
+				"type":"object",
+				"additionalProperties":{
+					"type":"object",
+					"required":["host",42]
+				}
+			}`,
+			wantError: "required element [1]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			schema, err := parseSchema(
+				json.RawMessage(tt.content),
+			)
+
+			if err != nil {
+				t.Fatalf("unexpected parsing error: %v", err)
+			}
+
+			if schema == nil {
+				t.Fatal("expected a parsed schema")
+			}
+
+			err = validateSchema(schema)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatalf(
+						"expected error containing %q",
+						tt.wantError,
+					)
+				}
+
+				if !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+			}
+
+			t.Logf("Validation behaved as expected: %v", err)
+		})
+	}
+}
