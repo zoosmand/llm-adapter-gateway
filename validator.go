@@ -1,8 +1,11 @@
 package main
 
-import "fmt"
-import "encoding/json"
-import "log"
+import (
+	"strings"
+	"fmt"
+	"encoding/json"
+	"log"
+)
 
 func validateToolCall(
 	candidate *ToolCallCandidate,
@@ -29,12 +32,10 @@ func validateToolChoice(
 		return fmt.Errorf("missing candidate or request")
 	}
 
-	// Default behavior.
 	if len(request.ToolChoice) == 0 {
 		return nil
 	}
 
-	// String-based policy.
 	var policy string
 
 	if err := json.Unmarshal(request.ToolChoice, &policy); err == nil {
@@ -50,23 +51,15 @@ func validateToolChoice(
 		}
 	}
 
-	// Object-based policy.
-	var specified ToolChoiceFunction
+	specified, err := parseToolChoiceFunction(request.ToolChoice)
 
-	if err := json.Unmarshal(request.ToolChoice, &specified); err != nil {
+	if err != nil {
 		return fmt.Errorf("invalid tool choice: %w", err)
 	}
 
-	if specified.Type != "function" {
-		return fmt.Errorf("unsupported tool choice type")
-	}
-
 	if specified.Function.Name != candidate.Name {
-		return fmt.Errorf(
-			"expected tool %q, received %q",
-			specified.Function.Name,
-			candidate.Name,
-		)
+		return fmt.Errorf("expected tool %q, received %q",
+			specified.Function.Name, candidate.Name)
 	}
 
 	return nil
@@ -194,6 +187,32 @@ func validateCandidate(
 	
 	if err := validateToolSchema(candidate, request); err != nil {
 		return fmt.Errorf("tool schema: %w", err)
+	}
+
+	return nil
+}
+
+func validateChoiceEligibility(choice Choice) error {
+	if choice.Message.Role != "assistant" {
+		return fmt.Errorf("unexpected message role: %q",
+			choice.Message.Role)
+	}
+
+	if choice.FinishReason != "stop" {
+		return fmt.Errorf("ineligible finish reason: %q",
+			choice.FinishReason)
+	}
+
+	if len(choice.Message.ToolCalls) != 0 {
+		return fmt.Errorf("native tool calls already present")
+	}
+
+	if choice.Message.Content == nil {
+		return fmt.Errorf("missing message content")
+	}
+
+	if strings.TrimSpace(*choice.Message.Content) == "" {
+		return fmt.Errorf("empty message content")
 	}
 
 	return nil

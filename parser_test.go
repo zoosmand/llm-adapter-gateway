@@ -569,3 +569,98 @@ func TestParseToolCallFieldTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractMarkdownJSONLanguages(t *testing.T) {
+	const payload = `{"name":"bash","arguments":{"command":"pwd"}}`
+
+	tests := []struct {
+		name    string
+		header  string
+		payload string
+		wantOK  bool
+	}{
+		{"JSON", "json", payload, true},
+		{"XML", "xml", payload, true},
+		{"Text", "text", payload, true},
+		{"JavaScript", "javascript", payload, true},
+		{"No_language", "", payload, true},
+		{"Uppercase_JSON", "JSON", payload, true},
+		{"Actual_XML", "xml", `<command>pwd</command>`, false},
+		{"Shell_command", "bash", "pwd", false},
+		{"Malformed_JSON", "json", `{"name":}`, false},
+		{"JSON_array", "json", `["bash","pwd"]`, false},
+		{"JSON_string", "json", `"pwd"`, false},
+		{"Empty_payload", "json", "", false},
+		{"Empty_object", "json", `{}`, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := "```" + tt.header + "\n" +
+				tt.payload + "\n```"
+
+			extracted, ok := extractMarkdownJSON(content)
+
+			if ok != tt.wantOK {
+				t.Fatalf("expected ok=%t, got %t",
+					tt.wantOK, ok)
+			}
+
+			if tt.wantOK && extracted != tt.payload {
+				t.Errorf("expected payload %q, got %q",
+					tt.payload, extracted)
+			}
+
+			if !tt.wantOK && extracted != "" {
+				t.Errorf("expected empty payload, got %q",
+					extracted)
+			}
+		})
+	}
+}
+
+func TestExtractMarkdownJSONBoundaries(t *testing.T) {
+	const payload = `{"name":"bash","arguments":{"command":"pwd"}}`
+
+	const fenced = "```json\n" + payload + "\n```"
+
+	tests := []struct {
+		name    string
+		content string
+		wantOK  bool
+	}{
+		{"Valid_fence", fenced, true},
+		{"Outer_whitespace", " \n" + fenced + "\n ", true},
+		{"Inner_whitespace", "```json\n\n" + payload + "\n\n```", true},
+		{"CRLF", "```json\r\n" + payload + "\r\n```", true},
+		{"Missing_opening", payload + "\n```", false},
+		{"Missing_closing", "```json\n" + payload, false},
+		{"Leading_prose", "Here is the command:\n" + fenced, false},
+		{"Trailing_prose", fenced + "\nDone.", false},
+		{"Multiple_blocks", fenced + "\n" + fenced, false},
+		{"Bare_JSON", payload, false},
+		{"Empty_content", "", false},
+		{"Inline_closing", "```json\n" + payload + "```", false},
+		{"Four_backticks", "````json\n" + payload + "\n```", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			extracted, ok := extractMarkdownJSON(tt.content)
+
+			if ok != tt.wantOK {
+				t.Fatalf("expected ok=%t, got %t",
+					tt.wantOK, ok)
+			}
+
+			if tt.wantOK && extracted != payload {
+				t.Errorf("unexpected payload: %q", extracted)
+			}
+
+			if !tt.wantOK && extracted != "" {
+				t.Errorf("expected empty payload, got %q",
+					extracted)
+			}
+		})
+	}
+}

@@ -12,24 +12,61 @@ type ToolCallCandidate struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
+// func extractMarkdownJSON(content string) (string, bool) {
+// 	content = strings.TrimSpace(content)
+
+// 	const prefix = "```json\n"
+// 	const suffix = "```"
+
+// 	if !strings.HasPrefix(content, prefix) {
+// 		return "", false
+// 	}
+
+// 	if !strings.HasSuffix(content, suffix) {
+// 		return "", false
+// 	}
+
+// 	content = strings.TrimPrefix(content, prefix)
+// 	content = strings.TrimSuffix(content, suffix)
+
+// 	return strings.TrimSpace(content), true
+// }
+
 func extractMarkdownJSON(content string) (string, bool) {
 	content = strings.TrimSpace(content)
 
-	const prefix = "```json\n"
-	const suffix = "```"
+	const fence = "```"
 
-	if !strings.HasPrefix(content, prefix) {
+	if !strings.HasPrefix(content, fence) {
 		return "", false
 	}
 
-	if !strings.HasSuffix(content, suffix) {
+	if !strings.HasSuffix(content, "\n"+fence) {
+		return "", false
+	}
+	
+	header, payload, found := strings.Cut(content, "\n")
+
+	if !found {
 		return "", false
 	}
 
-	content = strings.TrimPrefix(content, prefix)
-	content = strings.TrimSuffix(content, suffix)
+	if strings.Contains(strings.TrimPrefix(header, fence), "`") {
+		return "", false
+	}
 
-	return strings.TrimSpace(content), true
+	payload = strings.TrimSuffix(payload, fence)
+	payload = strings.TrimSpace(payload)
+
+	if !strings.HasPrefix(payload, "{") {
+		return "", false
+	}
+
+	if !json.Valid([]byte(payload)) {
+		return "", false
+	}
+
+	return payload, true
 }
 
 func parseToolCall(content string) (*ToolCallCandidate, error) {

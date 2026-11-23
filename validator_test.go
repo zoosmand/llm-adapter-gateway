@@ -462,3 +462,99 @@ func TestValidateCandidateComplete(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateChoiceEligibility(t *testing.T) {
+	content := `{"name":"bash","arguments":{"command":"pwd"}}`
+	emptyContent := ""
+	whitespaceContent := " \t\r\n"
+
+	tests := []struct {
+		name         string
+		role         string
+		finishReason string
+		content      *string
+		toolCalls    []ToolCall
+		wantError    string
+	}{
+		{
+			"Valid",
+			"assistant", "stop", &content, nil, "",
+		},
+		{
+			"User_role",
+			"user", "stop", &content, nil,
+			"unexpected message role:",
+		},
+		{
+			"Truncated_response",
+			"assistant", "length", &content, nil,
+			"ineligible finish reason:",
+		},
+		{
+			"Tool_calls_finish_reason",
+			"assistant", "tool_calls", &content, nil,
+			"ineligible finish reason:",
+		},
+		{
+			"Content_filter",
+			"assistant", "content_filter", &content, nil,
+			"ineligible finish reason:",
+		},
+		{
+			"Missing_finish_reason",
+			"assistant", "", &content, nil,
+			"ineligible finish reason:",
+		},
+		{
+			"Existing_tool_call",
+			"assistant", "stop", &content, []ToolCall{{}},
+			"native tool calls already present",
+		},
+		{
+			"Nil_content",
+			"assistant", "stop", nil, nil,
+			"missing message content",
+		},
+		{
+			"Empty_content",
+			"assistant", "stop", &emptyContent, nil,
+			"empty message content",
+		},
+		{
+			"Whitespace_content",
+			"assistant", "stop", &whitespaceContent, nil,
+			"empty message content",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			choice := Choice{
+				FinishReason: tt.finishReason,
+				Message: Message{
+					Role:      tt.role,
+					Content:   tt.content,
+					ToolCalls: tt.toolCalls,
+				},
+			}
+
+			err := validateChoiceEligibility(choice)
+
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+
+			if err == nil {
+				t.Fatalf("expected error: %q", tt.wantError)
+			}
+
+			if !strings.HasPrefix(err.Error(), tt.wantError) {
+				t.Errorf("expected error prefix %q, got %q",
+					tt.wantError, err.Error())
+			}
+		})
+	}
+}

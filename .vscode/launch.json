@@ -9,8 +9,21 @@
             "name": "Launch Package",
             "type": "go",
             "request": "launch",
-            "mode": "auto",
+            "mode": "debug",
             "program": "${workspaceFolder}",
+            "env": {
+                "NORMALIZATION_MODE": "strict"
+            }
+        },
+        {
+            "name": "Launch Package (Compatibility)",
+            "type": "go",
+            "request": "launch",
+            "mode": "debug",
+            "program": "${workspaceFolder}",
+            "env": {
+                "NORMALIZATION_MODE": "compatibility"
+            }
         },
         {
             "name": "Test Package",

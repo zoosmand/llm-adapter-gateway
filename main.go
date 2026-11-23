@@ -9,11 +9,13 @@ import (
 	"bytes"
 	"io"
 	"mime"
+	"os"
 )
 
 type contextKey uint8
 
 const requestContextKey contextKey = iota
+
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -26,6 +28,14 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+
+	normalizationMode, err := parseNormalizationMode(
+		os.Getenv("NORMALIZATION_MODE"),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	upstream, err := url.Parse("http://172.18.10.6:8080")
 	if err != nil {
 		log.Fatal(err)
@@ -34,32 +44,29 @@ func main() {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
-
-			// ctx := context.WithValue(
-			// 	r.Out.Context(),
-			// 	requestContextKey,
-			// 	"Hello from the gateway!",
-			// )
-
-			// r.Out = r.Out.WithContext(ctx)
-		},	
-		ModifyResponse: modifyResponse,
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			return modifyResponse(resp, normalizationMode)
+		},
 	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
-	// mux.Handle("/v1/", proxy)
 	mux.Handle("/v1/", inspectRequest(proxy))
 	
 	addr := "172.18.10.6:8081"
 
 	log.Printf("Starting llm-adapter-gateway on %s", addr)
 	log.Printf("Upstream: %s", upstream)
+	log.Printf("Normalization mode: %s", normalizationMode)
 
 	log.Fatal(http.ListenAndServe(addr, mux))
 }
 
-func modifyResponse(resp *http.Response) error {
+func modifyResponse(
+	resp *http.Response,
+	normalizationMode NormalizationMode,
+) error {
 	ctx := resp.Request.Context()
 
 	request, ok := ctx.Value(requestContextKey).
@@ -115,6 +122,14 @@ func modifyResponse(resp *http.Response) error {
 		return nil
 	}
 
+	if err := validateNormalizationPolicy(
+		normalizationMode,
+		request,
+	); err != nil {
+		log.Printf("Normalization policy rejected: %v", err)
+		return nil
+	}
+
 	// Read the original response body.
 	body, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -145,42 +160,36 @@ func modifyResponse(resp *http.Response) error {
 				len(choice.Message.ToolCalls),
 			)
 
-			if choice.Message.Content != nil {
-				extracted, ok := extractMarkdownJSON(
-					*choice.Message.Content,
-				)
+			if err := validateChoiceEligibility(choice); err != nil {
+				log.Printf("Choice %d skipped: %v", choice.Index, err)
+				continue
+			}
 
-				if ok {
-					log.Printf("Extracted JSON: %s", extracted)
+			extracted, ok := extractMarkdownJSON(*choice.Message.Content)
+			if !ok {
+				continue
+			}
 
-					candidate, err := parseToolCall(extracted)
+			log.Printf("Extracted JSON: %s", extracted)
 
-					if err != nil {
-						log.Printf("Cannot parse tool call: %v", err)
-					} else {
-						log.Printf(
-							"Tool call candidate: name=%s arguments=%s",
-							candidate.Name,
-							candidate.Arguments,
-						)
-					}
+			candidate, err := parseToolCall(extracted)
+			if err != nil {
+				log.Printf("Cannot parse tool call: %v", err)
+				continue
+			}
 
-					// if err := validateCandidate(candidate, request); err != nil {
-					// 	log.Printf("Tool call rejected: %v", err)
-					// } else {
-					// 	log.Printf("Tool call validation passed: %s", candidate.Name)
+			log.Printf(
+				"Tool call candidate: name=%s arguments=%s",
+				candidate.Name,
+				candidate.Arguments,
+			)
 
-					// 	if err := validateToolSchema(candidate, request); err != nil {
-					// 		log.Printf("Schema inspection failed: %v", err)
-					// 	}
-					// }
-					if err := validateCandidate(candidate, request); err != nil {
-						log.Printf("Tool call rejected: %v", err)
-					} else {
-						log.Printf("Tool call validation passed: %s", candidate.Name)
-					}
-				}
-			}		
+			if err := validateCandidate(candidate, request); err != nil {
+				log.Printf("Tool call rejected: %v", err)
+				continue
+			}
+
+			log.Printf("Tool call validation passed: %s", candidate.Name)
 		}
 	}
 
