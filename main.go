@@ -138,6 +138,13 @@ func modifyResponse(
 		return err
 	}
 
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	if err := validateUniqueObjectKeys(body); err != nil {
+		log.Printf("Response JSON integrity check failed: %v", err)
+		return nil
+	}
+
 	// Inspect the response body.
 	var completion ChatCompletion
 
@@ -194,7 +201,7 @@ func modifyResponse(
 	}
 
 	// Restore the response body.
-	resp.Body = io.NopCloser(bytes.NewReader(body))
+	// resp.Body = io.NopCloser(bytes.NewReader(body))
 
 	return nil
 }

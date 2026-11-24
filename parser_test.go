@@ -1,7 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -660,6 +666,212 @@ func TestExtractMarkdownJSONBoundaries(t *testing.T) {
 			if !tt.wantOK && extracted != "" {
 				t.Errorf("expected empty payload, got %q",
 					extracted)
+			}
+		})
+	}
+}
+
+func TestModifyResponseJSONIntegrity(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantError bool
+	}{
+		// Valid JSON responses
+		{"Empty_object",
+			`{}`,
+			false},
+
+		{"Empty_choices",
+			`{"id":"test","model":"qwen","choices":[]}`,
+			false},
+
+		{"Valid_completion",
+			`{"id":"test","model":"qwen","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"Hello"}}]}`,
+			false},
+
+		{"Unknown_metadata",
+			`{"id":"test","choices":[],"custom":{"value":null}}`,
+			false},
+
+		{"Original_whitespace",
+			" \n\t" + `{"id":"test","choices":[]}` + "\n ",
+			false},
+
+		// Duplicate root keys
+		{"Duplicate_id",
+			`{"id":"first","id":"second","choices":[]}`,
+			true},
+
+		{"Duplicate_model",
+			`{"model":"first","model":"second","choices":[]}`,
+			true},
+
+		{"Duplicate_choices",
+			`{"choices":[],"choices":[]}`,
+			true},
+
+		// Duplicate nested keys
+		{"Duplicate_finish_reason",
+			`{"choices":[{"finish_reason":"length","finish_reason":"stop"}]}`,
+			true},
+
+		{"Duplicate_message",
+			`{"choices":[{"message":{},"message":{}}]}`,
+			true},
+
+		{"Duplicate_role",
+			`{"choices":[{"message":{"role":"user","role":"assistant"}}]}`,
+			true},
+
+		{"Duplicate_content",
+			`{"choices":[{"message":{"content":"first","content":"second"}}]}`,
+			true},
+
+		{"Duplicate_tool_calls",
+			`{"choices":[{"message":{"tool_calls":[],"tool_calls":[]}}]}`,
+			true},
+
+		{"Escaped_duplicate_key",
+			`{"choices":[],"\u0063hoices":[]}`,
+			true},
+
+		{"Duplicate_unknown_metadata",
+			`{"choices":[],"metadata":{"value":1,"value":2}}`,
+			true},
+
+		// Invalid JSON documents
+		{"Malformed_JSON",
+			`{"choices":[`,
+			true},
+
+		{"Trailing_JSON",
+			`{"choices":[]} {}`,
+			true},
+
+		{"Null_root",
+			`null`,
+			true},
+
+		{"Array_root",
+			`[]`,
+			true},
+
+		{"String_root",
+			`"completion"`,
+			true},
+
+		{"Empty_body",
+			"",
+			true},
+
+		// Current validation boundaries
+		{"Case_variant_field",
+			`{"Choices":[]}`,
+			false},
+
+		{"Null_choices",
+			`{"choices":null}`,
+			false},
+
+		{"Invalid_choices_type",
+			`{"choices":"invalid"}`,
+			false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			originalWriter := log.Writer()
+			log.SetOutput(&logs)
+
+			t.Cleanup(func() {
+				log.SetOutput(originalWriter)
+			})
+
+			completionRequest := &ChatCompletionRequest{
+				Model:  "qwen",
+				Stream: false,
+			}
+
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/v1/chat/completions",
+				nil,
+			)
+
+			ctx := context.WithValue(
+				request.Context(),
+				requestContextKey,
+				completionRequest,
+			)
+
+			response := &http.Response{
+				StatusCode: http.StatusOK,
+				Header: http.Header{
+					"Content-Type": []string{"application/json"},
+				},
+				Body: io.NopCloser(
+					strings.NewReader(tt.body),
+				),
+				ContentLength: int64(len(tt.body)),
+				Request:       request.WithContext(ctx),
+			}
+
+			err := modifyResponse(
+				response,
+				NormalizationCompatibility,
+			)
+
+			if err != nil {
+				t.Fatalf("unexpected response error: %v", err)
+			}
+
+			defer response.Body.Close()
+
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatalf("cannot read response body: %v", err)
+			}
+
+			if string(body) != tt.body {
+				t.Errorf(
+					"response body changed: expected %q, got %q",
+					tt.body,
+					string(body),
+				)
+			}
+
+			if response.ContentLength != int64(len(tt.body)) {
+				t.Errorf(
+					"response content length changed: %d",
+					response.ContentLength,
+				)
+			}
+
+			rejected := strings.Contains(
+				logs.String(),
+				"Response JSON integrity check failed:",
+			)
+
+			if rejected != tt.wantError {
+				t.Errorf(
+					"expected integrity rejection %t, got %t\nLogs:\n%s",
+					tt.wantError,
+					rejected,
+					logs.String(),
+				)
+			}
+
+			if tt.wantError {
+				if strings.Contains(logs.String(), "Completion:") ||
+					strings.Contains(logs.String(), "Cannot decode completion:") {
+					t.Errorf(
+						"completion processing continued after integrity rejection:\n%s",
+						logs.String(),
+					)
+				}
 			}
 		})
 	}
