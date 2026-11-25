@@ -1,21 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"bytes"
-	"io"
-	"mime"
 	"os"
 )
 
 type contextKey uint8
 
 const requestContextKey contextKey = iota
-
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -53,7 +52,7 @@ func main() {
 
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.Handle("/v1/", inspectRequest(proxy))
-	
+
 	addr := "172.18.10.6:8081"
 
 	log.Printf("Starting llm-adapter-gateway on %s", addr)
@@ -69,8 +68,7 @@ func modifyResponse(
 ) error {
 	ctx := resp.Request.Context()
 
-	request, ok := ctx.Value(requestContextKey).
-		(*ChatCompletionRequest)
+	request, ok := ctx.Value(requestContextKey).(*ChatCompletionRequest)
 
 	if ok {
 		log.Printf(
@@ -98,7 +96,6 @@ func modifyResponse(
 		resp.Header.Get("Content-Type"),
 	)
 
-	
 	// Process chat completions only.
 	if resp.Request.URL.Path != "/v1/chat/completions" {
 		return nil
@@ -155,6 +152,7 @@ func modifyResponse(
 
 	// Inspect the response body.
 	var completion ChatCompletion
+	calls := make(map[int]ToolCall)
 
 	if err := json.Unmarshal(body, &completion); err != nil {
 		log.Printf("Cannot decode completion: %v", err)
@@ -166,7 +164,7 @@ func modifyResponse(
 			len(completion.Choices),
 		)
 
-		for _, choice := range completion.Choices {
+		for position, choice := range completion.Choices {
 			log.Printf(
 				"Choice: index=%d role=%s finish_reason=%s tool_calls=%d",
 				choice.Index,
@@ -204,12 +202,33 @@ func modifyResponse(
 				continue
 			}
 
+			call, err := buildNativeToolCall(*candidate)
+
+			if err != nil {
+				log.Printf(
+					"Cannot construct native tool call for choice [%d]: %v",
+					position,
+					err,
+				)
+
+				return nil
+			}
+
+			calls[position] = call
+
 			log.Printf("Tool call validation passed: %s", candidate.Name)
 		}
 	}
 
-	// Restore the response body.
-	// resp.Body = io.NopCloser(bytes.NewReader(body))
+	if len(calls) == 0 {
+		return nil
+	}
+
+	log.Printf(
+		"Transformation plan prepared: %d of %d choices",
+		len(calls),
+		len(completion.Choices),
+	)
 
 	return nil
 }
