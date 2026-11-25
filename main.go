@@ -145,6 +145,14 @@ func modifyResponse(
 		return nil
 	}
 
+	if err := validateRawResponse(body); err != nil {
+		log.Printf(
+			"Response validation failed: %v",
+			err,
+		)
+		return nil
+	}
+
 	// Inspect the response body.
 	var completion ChatCompletion
 
