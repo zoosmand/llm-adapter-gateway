@@ -2544,3 +2544,259 @@ func TestTransformRawResponseIndependence(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateTransformationCallIDs(t *testing.T) {
+	makeCall := func(id string) ToolCall {
+		return ToolCall{
+			ID:   id,
+			Type: "function",
+			Function: FunctionCall{
+				Name:      "bash",
+				Arguments: `{"command":"ls"}`,
+			},
+		}
+	}
+
+	makeCompletion := func(ids ...[]string) ChatCompletion {
+		completion := ChatCompletion{
+			Choices: make([]Choice, len(ids)),
+		}
+
+		for position, choiceIDs := range ids {
+			completion.Choices[position] = Choice{
+				Index: position,
+				Message: Message{
+					Role: "assistant",
+				},
+			}
+
+			for _, id := range choiceIDs {
+				completion.Choices[position].Message.ToolCalls =
+					append(
+						completion.Choices[position].Message.ToolCalls,
+						makeCall(id),
+					)
+			}
+		}
+
+		return completion
+	}
+
+	tests := []struct {
+		name       string
+		completion ChatCompletion
+		calls      map[int]ToolCall
+		wantError  string
+	}{
+		{
+			name:       "Empty_completion",
+			completion: makeCompletion(),
+		},
+		{
+			name:       "Nil_transformation_plan",
+			completion: makeCompletion(nil),
+			calls:      nil,
+		},
+		{
+			name:       "Empty_transformation_plan",
+			completion: makeCompletion(nil),
+			calls:      map[int]ToolCall{},
+		},
+		{
+			name:       "Single_generated_ID",
+			completion: makeCompletion(nil),
+			calls: map[int]ToolCall{
+				0: makeCall("call_001"),
+			},
+		},
+		{
+			name:       "Multiple_unique_generated_IDs",
+			completion: makeCompletion(nil, nil, nil),
+			calls: map[int]ToolCall{
+				0: makeCall("call_001"),
+				1: makeCall("call_002"),
+				2: makeCall("call_003"),
+			},
+		},
+		{
+			name: "Unique_existing_and_generated_IDs",
+			completion: makeCompletion(
+				[]string{"call_001", "call_002"},
+				nil,
+				nil,
+			),
+			calls: map[int]ToolCall{
+				1: makeCall("call_003"),
+				2: makeCall("call_004"),
+			},
+		},
+		{
+			name: "Collision_with_earlier_native_ID",
+			completion: makeCompletion(
+				[]string{"call_001"},
+				nil,
+			),
+			calls: map[int]ToolCall{
+				1: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [1]: "call_001"`,
+		},
+		{
+			name: "Collision_with_later_native_ID",
+			completion: makeCompletion(
+				nil,
+				[]string{"call_001"},
+			),
+			calls: map[int]ToolCall{
+				0: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [0]: "call_001"`,
+		},
+		{
+			name: "Collision_with_second_native_ID",
+			completion: makeCompletion(
+				[]string{"call_001", "call_002"},
+				nil,
+			),
+			calls: map[int]ToolCall{
+				1: makeCall("call_002"),
+			},
+			wantError: `tool call ID collision at choice [1]: "call_002"`,
+		},
+		{
+			name:       "Collision_between_generated_IDs",
+			completion: makeCompletion(nil, nil),
+			calls: map[int]ToolCall{
+				0: makeCall("call_001"),
+				1: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [1]: "call_001"`,
+		},
+		{
+			name:       "Nonadjacent_generated_collision",
+			completion: makeCompletion(nil, nil, nil),
+			calls: map[int]ToolCall{
+				0: makeCall("call_001"),
+				2: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [2]: "call_001"`,
+		},
+		{
+			name: "Existing_duplicates_without_plan",
+			completion: makeCompletion(
+				[]string{"call_001"},
+				[]string{"call_001"},
+			),
+		},
+		{
+			name: "Existing_duplicates_with_unique_plan",
+			completion: makeCompletion(
+				[]string{"call_001"},
+				[]string{"call_001"},
+				nil,
+			),
+			calls: map[int]ToolCall{
+				2: makeCall("call_002"),
+			},
+		},
+		{
+			name: "Collision_with_existing_duplicates",
+			completion: makeCompletion(
+				[]string{"call_001"},
+				[]string{"call_001"},
+				nil,
+			),
+			calls: map[int]ToolCall{
+				2: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [2]: "call_001"`,
+		},
+		{
+			name: "Case_sensitive_IDs",
+			completion: makeCompletion(
+				[]string{"call_ABC"},
+				nil,
+			),
+			calls: map[int]ToolCall{
+				1: makeCall("call_abc"),
+			},
+		},
+		{
+			name: "Multiple_collisions_error_precedence",
+			completion: makeCompletion(
+				nil,
+				nil,
+				nil,
+				[]string{"call_001", "call_002"},
+			),
+			calls: map[int]ToolCall{
+				2: makeCall("call_002"),
+				0: makeCall("call_001"),
+				1: makeCall("call_001"),
+			},
+			wantError: `tool call ID collision at choice [0]: "call_001"`,
+		},
+	}
+
+	snapshot := func(t *testing.T, value any) []byte {
+		t.Helper()
+
+		data, err := json.Marshal(value)
+
+		if err != nil {
+			t.Fatalf("cannot encode test snapshot: %v", err)
+		}
+
+		return data
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			originalCompletion := snapshot(t, tt.completion)
+			originalCalls := snapshot(t, tt.calls)
+
+			for iteration := 0; iteration < 100; iteration++ {
+				err := validateTransformationCallIDs(
+					tt.completion,
+					tt.calls,
+				)
+
+				if tt.wantError == "" {
+					if err != nil {
+						t.Fatalf("unexpected error: %v", err)
+					}
+				} else {
+					if err == nil {
+						t.Fatalf(
+							"expected error: %s",
+							tt.wantError,
+						)
+					}
+
+					if err.Error() != tt.wantError {
+						t.Fatalf(
+							"iteration %d: expected error %q, got %q",
+							iteration,
+							tt.wantError,
+							err.Error(),
+						)
+					}
+				}
+
+				currentCompletion := snapshot(t, tt.completion)
+				currentCalls := snapshot(t, tt.calls)
+
+				if !bytes.Equal(
+					originalCompletion,
+					currentCompletion,
+				) {
+					t.Fatal("original completion was modified")
+				}
+
+				if !bytes.Equal(originalCalls, currentCalls) {
+					t.Fatal("transformation plan was modified")
+				}
+			}
+		})
+	}
+}

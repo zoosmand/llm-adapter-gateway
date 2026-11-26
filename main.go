@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -26,32 +27,59 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func main() {
+func newReverseProxy(
+	upstream *url.URL,
+	normalizationMode NormalizationMode,
+) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(upstream)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			return modifyResponse(
+				resp,
+				normalizationMode,
+			)
+		},
+	}
+}
 
+func newGatewayHandler(
+	upstream *url.URL,
+	normalizationMode NormalizationMode,
+) http.Handler {
+	proxy := newReverseProxy(
+		upstream,
+		normalizationMode,
+	)
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /health", healthHandler)
+	mux.Handle("/v1/", inspectRequest(proxy))
+
+	return mux
+}
+
+func main() {
 	normalizationMode, err := parseNormalizationMode(
 		os.Getenv("NORMALIZATION_MODE"),
 	)
+
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	upstream, err := url.Parse("http://172.18.10.6:8080")
+
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(r *httputil.ProxyRequest) {
-			r.SetURL(upstream)
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			return modifyResponse(resp, normalizationMode)
-		},
-	}
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("GET /health", healthHandler)
-	mux.Handle("/v1/", inspectRequest(proxy))
+	handler := newGatewayHandler(
+		upstream,
+		normalizationMode,
+	)
 
 	addr := "172.18.10.6:8081"
 
@@ -59,7 +87,7 @@ func main() {
 	log.Printf("Upstream: %s", upstream)
 	log.Printf("Normalization mode: %s", normalizationMode)
 
-	log.Fatal(http.ListenAndServe(addr, mux))
+	log.Fatal(http.ListenAndServe(addr, handler))
 }
 
 func modifyResponse(
@@ -68,9 +96,17 @@ func modifyResponse(
 ) error {
 	ctx := resp.Request.Context()
 
+	if resp == nil {
+		return fmt.Errorf("HTTP response is nil")
+	}
+
+	if resp.Request == nil || resp.Request.URL == nil {
+		return nil
+	}
+
 	request, ok := ctx.Value(requestContextKey).(*ChatCompletionRequest)
 
-	if ok {
+	if ok && request != nil {
 		log.Printf(
 			"Request: model=%s tools=%d tool_choice=%s stream=%t",
 			request.Model,
@@ -136,6 +172,14 @@ func modifyResponse(
 	}
 
 	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	if err := validateHTTPTransformationEligibility(resp); err != nil {
+		log.Printf(
+			"HTTP transformation eligibility rejected: %v",
+			err,
+		)
+		return nil
+	}
 
 	if err := validateUniqueObjectKeys(body); err != nil {
 		log.Printf("Response JSON integrity check failed: %v", err)
@@ -224,10 +268,67 @@ func modifyResponse(
 		return nil
 	}
 
+	if err := validateTransformationCallIDs(
+		completion,
+		calls,
+	); err != nil {
+		log.Printf(
+			"Transformation plan rejected: %v",
+			err,
+		)
+
+		return nil
+	}
+
 	log.Printf(
 		"Transformation plan prepared: %d of %d choices",
 		len(calls),
 		len(completion.Choices),
+	)
+
+	transformed, err := transformRawResponse(body, calls)
+
+	if err != nil {
+		log.Printf(
+			"Response reconstruction failed: %v",
+			err,
+		)
+
+		return nil
+	}
+
+	log.Printf(
+		"Response reconstructed: original=%d bytes transformed=%d bytes",
+		len(body),
+		len(transformed),
+	)
+
+	if err := validateUniqueObjectKeys(transformed); err != nil {
+		log.Printf(
+			"Transformed response JSON integrity check failed: %v",
+			err,
+		)
+
+		return nil
+	}
+
+	if err := validateRawResponse(transformed); err != nil {
+		log.Printf(
+			"Transformed response validation failed: %v",
+			err,
+		)
+
+		return nil
+	}
+
+	log.Printf("Transformed response validation passed")
+
+	commitTransformedResponse(resp, transformed)
+
+	log.Printf(
+		"HTTP response transformation committed: original=%d bytes transformed=%d bytes",
+		len(body),
+		len(transformed),
 	)
 
 	return nil
