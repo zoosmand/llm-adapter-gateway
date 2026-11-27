@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2545,6 +2547,479 @@ func TestValidateOriginalResponseProtection(
 
 			if err := response.Body.Close(); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestInspectRequestRoutingBypass(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{
+			name:   "GET_chat_completions",
+			method: http.MethodGet,
+			path:   "/v1/chat/completions",
+		},
+		{
+			name:   "HEAD_chat_completions",
+			method: http.MethodHead,
+			path:   "/v1/chat/completions",
+		},
+		{
+			name:   "PUT_chat_completions",
+			method: http.MethodPut,
+			path:   "/v1/chat/completions",
+		},
+		{
+			name:   "DELETE_chat_completions",
+			method: http.MethodDelete,
+			path:   "/v1/chat/completions",
+		},
+		{
+			name:   "OPTIONS_chat_completions",
+			method: http.MethodOptions,
+			path:   "/v1/chat/completions",
+		},
+		{
+			name:   "GET_models",
+			method: http.MethodGet,
+			path:   "/v1/models",
+		},
+		{
+			name:   "POST_embeddings",
+			method: http.MethodPost,
+			path:   "/v1/embeddings",
+		},
+		{
+			name:   "POST_completions",
+			method: http.MethodPost,
+			path:   "/v1/completions",
+		},
+		{
+			name:   "Trailing_slash",
+			method: http.MethodPost,
+			path:   "/v1/chat/completions/",
+		},
+		{
+			name:   "Case_sensitive_path",
+			method: http.MethodPost,
+			path:   "/v1/chat/Completions",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			originalBody := &trackedRequestBody{
+				reader: strings.NewReader(
+					gatewayTestRequestBody,
+				),
+			}
+
+			request := httptest.NewRequest(
+				tt.method,
+				tt.path,
+				originalBody,
+			)
+
+			request.ContentLength = int64(
+				len(gatewayTestRequestBody),
+			)
+
+			request.Header.Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			request.Header.Set(
+				"X-Request-Metadata",
+				"preserve-me",
+			)
+
+			originalContext := request.Context()
+			originalHeaders := request.Header.Clone()
+			originalRequest := *request
+
+			calls := 0
+
+			next := http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					calls++
+
+					if r != request {
+						t.Error("request pointer changed")
+					}
+
+					if r.Body != originalBody {
+						t.Error("request body replaced")
+					}
+
+					if r.Context() != originalContext {
+						t.Error("request context changed")
+					}
+
+					if r.Context().Value(
+						requestContextKey,
+					) != nil {
+						t.Error("unexpected completion context")
+					}
+
+					w.Header().Set(
+						"X-Downstream-Metadata",
+						"preserve-me",
+					)
+
+					w.WriteHeader(http.StatusAccepted)
+				},
+			)
+
+			recorder := httptest.NewRecorder()
+
+			inspectRequest(next).ServeHTTP(
+				recorder,
+				request,
+			)
+
+			if calls != 1 {
+				t.Errorf(
+					"want downstream calls 1, got %d",
+					calls,
+				)
+			}
+
+			if originalBody.readCalls != 0 {
+				t.Errorf(
+					"unexpected body reads: %d",
+					originalBody.readCalls,
+				)
+			}
+
+			if originalBody.closeCalls != 0 {
+				t.Errorf(
+					"unexpected body closes: %d",
+					originalBody.closeCalls,
+				)
+			}
+
+			if !reflect.DeepEqual(
+				request.Header,
+				originalHeaders,
+			) {
+				t.Error("request headers changed")
+			}
+
+			if !reflect.DeepEqual(
+				*request,
+				originalRequest,
+			) {
+				t.Error("request structure changed")
+			}
+
+			if recorder.Code != http.StatusAccepted {
+				t.Errorf(
+					"want status %d, got %d",
+					http.StatusAccepted,
+					recorder.Code,
+				)
+			}
+
+			if recorder.Header().Get(
+				"X-Downstream-Metadata",
+			) != "preserve-me" {
+				t.Error("downstream header not preserved")
+			}
+
+			t.Logf(
+				"Forwarded=%d reads=%d closes=%d status=%d",
+				calls,
+				originalBody.readCalls,
+				originalBody.closeCalls,
+				recorder.Code,
+			)
+		})
+	}
+}
+
+func TestInspectRequestReadFailure(t *testing.T) {
+	completeBody := gatewayTestRequestBody
+	partialBody := completeBody[:len(completeBody)/2]
+
+	customReadError := errors.New("request read failed")
+	customCloseError := errors.New("request close failed")
+
+	tests := []struct {
+		name         string
+		input        string
+		readErr      error
+		closeErr     error
+		failWithData bool
+	}{
+		{
+			name:    "Immediate_failure",
+			readErr: io.ErrUnexpectedEOF,
+		},
+		{
+			name:    "Truncated_JSON",
+			input:   partialBody,
+			readErr: io.ErrUnexpectedEOF,
+		},
+		{
+			name:         "Partial_data_with_error",
+			input:        partialBody,
+			readErr:      io.ErrUnexpectedEOF,
+			failWithData: true,
+		},
+		{
+			name:    "Complete_JSON_followed_by_error",
+			input:   completeBody,
+			readErr: io.ErrUnexpectedEOF,
+		},
+		{
+			name:         "Complete_JSON_with_error",
+			input:        completeBody,
+			readErr:      io.ErrUnexpectedEOF,
+			failWithData: true,
+		},
+		{
+			name:    "Custom_read_failure",
+			input:   completeBody,
+			readErr: customReadError,
+		},
+		{
+			name:    "Context_cancellation",
+			input:   partialBody,
+			readErr: context.Canceled,
+		},
+		{
+			name:    "Deadline_exceeded",
+			input:   partialBody,
+			readErr: context.DeadlineExceeded,
+		},
+		{
+			name:     "Read_and_close_failure",
+			input:    partialBody,
+			readErr:  io.ErrUnexpectedEOF,
+			closeErr: customCloseError,
+		},
+		{
+			name:  "Successful_read_control",
+			input: completeBody,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reader io.Reader = strings.NewReader(
+				tt.input,
+			)
+
+			if tt.readErr != nil {
+				reader = &failingReader{
+					reader:       reader,
+					readErr:      tt.readErr,
+					failWithData: tt.failWithData,
+				}
+			}
+
+			originalBody := &failingCloseBody{
+				trackedRequestBody: trackedRequestBody{
+					reader: reader,
+				},
+				closeErr: tt.closeErr,
+			}
+
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/v1/chat/completions",
+				originalBody,
+			)
+
+			request.ContentLength = int64(
+				len(completeBody),
+			)
+
+			request.Header.Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			request.Header.Set(
+				"X-Request-Metadata",
+				"preserve-me",
+			)
+
+			originalHeaders := request.Header.Clone()
+			originalContext := request.Context()
+			originalRequest := *request
+
+			calls := 0
+
+			next := http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					calls++
+
+					if tt.readErr != nil {
+						t.Error(
+							"request forwarded after read failure",
+						)
+
+						return
+					}
+
+					if r.Body == originalBody {
+						t.Error("original body not replaced")
+					}
+
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Fatalf(
+							"cannot read restored body: %v",
+							err,
+						)
+					}
+
+					if string(body) != completeBody {
+						t.Error("restored body differs from original")
+					}
+
+					completion, ok := r.Context().Value(
+						requestContextKey,
+					).(*ChatCompletionRequest)
+
+					if !ok || completion == nil {
+						t.Error("missing completion context")
+					} else if completion.Model != "qwen" {
+						t.Errorf(
+							"unexpected model: %q",
+							completion.Model,
+						)
+					}
+
+					if !reflect.DeepEqual(
+						r.Header,
+						originalHeaders,
+					) {
+						t.Error("forwarded headers changed")
+					}
+
+					if r.ContentLength != int64(
+						len(completeBody),
+					) {
+						t.Error("content length changed")
+					}
+
+					w.WriteHeader(http.StatusAccepted)
+				},
+			)
+
+			recorder := httptest.NewRecorder()
+
+			inspectRequest(next).ServeHTTP(
+				recorder,
+				request,
+			)
+
+			if originalBody.readCalls == 0 {
+				t.Error("original body was not read")
+			}
+
+			if originalBody.closeCalls != 0 {
+				t.Errorf(
+					"middleware must not close the original request body: got %d closes",
+					originalBody.closeCalls,
+				)
+			}
+			if request.Context() != originalContext {
+				t.Error("original request context changed")
+			}
+
+			if request.Context().Value(
+				requestContextKey,
+			) != nil {
+				t.Error("original request gained completion context")
+			}
+
+			if !reflect.DeepEqual(
+				request.Header,
+				originalHeaders,
+			) {
+				t.Error("original request headers changed")
+			}
+
+			if tt.readErr != nil {
+				if calls != 0 {
+					t.Errorf(
+						"want downstream calls 0, got %d",
+						calls,
+					)
+				}
+
+				if recorder.Code != http.StatusBadRequest {
+					t.Errorf(
+						"want status 400, got %d",
+						recorder.Code,
+					)
+				}
+
+				if recorder.Body.String() !=
+					"Cannot read request body\n" {
+					t.Errorf(
+						"unexpected response body: %q",
+						recorder.Body.String(),
+					)
+				}
+
+				if request.Body != originalBody {
+					t.Error("failed request body replaced")
+				}
+
+				if !reflect.DeepEqual(
+					*request,
+					originalRequest,
+				) {
+					t.Error("failed request structure changed")
+				}
+			} else {
+				if calls != 1 {
+					t.Errorf(
+						"want downstream calls 1, got %d",
+						calls,
+					)
+				}
+
+				if recorder.Code != http.StatusAccepted {
+					t.Errorf(
+						"want status 202, got %d",
+						recorder.Code,
+					)
+				}
+			}
+
+			t.Logf(
+				"Forwarded=%d reads=%d closes=%d status=%d",
+				calls,
+				originalBody.readCalls,
+				originalBody.closeCalls,
+				recorder.Code,
+			)
+			// Simulate cleanup by the owner of the original request body.
+			err := originalBody.Close()
+
+			if err != tt.closeErr {
+				t.Errorf(
+					"want cleanup error %v, got %v",
+					tt.closeErr,
+					err,
+				)
+			}
+
+			if originalBody.closeCalls != 1 {
+				t.Errorf(
+					"want total body closes 1, got %d",
+					originalBody.closeCalls,
+				)
 			}
 		})
 	}

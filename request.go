@@ -32,8 +32,8 @@ func inspectRequest(next http.Handler) http.Handler {
 		}
 
 		// Read and restore the original request body.
+		// The HTTP server owns and closes it.
 		body, err := io.ReadAll(r.Body)
-		r.Body.Close()
 
 		if err != nil {
 			http.Error(w, "Cannot read request body",

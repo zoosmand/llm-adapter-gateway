@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -4124,6 +4126,330 @@ func TestGatewayEndToEndHealth(t *testing.T) {
 				response.StatusCode,
 				len(body),
 				upstreamCalls.Load(),
+			)
+		})
+	}
+}
+
+func TestGatewayEndToEndTruncatedRequest(t *testing.T) {
+	completeBody := gatewayTestRequestBody
+	partialBody := completeBody[:len(completeBody)/2]
+
+	tests := []struct {
+		name           string
+		input          string
+		declaredLength int
+		wantStatus     int
+		wantUpstream   int32
+		wantTransform  bool
+	}{
+		{
+			name:           "Missing_body",
+			declaredLength: len(completeBody),
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "Truncated_JSON",
+			input:          partialBody,
+			declaredLength: len(completeBody),
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "Complete_JSON_incomplete_HTTP_body",
+			input:          completeBody,
+			declaredLength: len(completeBody) + 100,
+			wantStatus:     http.StatusBadRequest,
+		},
+		{
+			name:           "Complete_malformed_JSON",
+			input:          partialBody,
+			declaredLength: len(partialBody),
+			wantStatus:     http.StatusOK,
+			wantUpstream:   1,
+		},
+		{
+			name:           "Complete_valid_JSON",
+			input:          completeBody,
+			declaredLength: len(completeBody),
+			wantStatus:     http.StatusOK,
+			wantUpstream:   1,
+			wantTransform:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var upstreamCalls atomic.Int32
+
+			upstream := httptest.NewServer(
+				http.HandlerFunc(
+					func(w http.ResponseWriter, r *http.Request) {
+						upstreamCalls.Add(1)
+
+						body, err := io.ReadAll(r.Body)
+						if err != nil {
+							t.Errorf(
+								"upstream body read failed: %v",
+								err,
+							)
+
+							w.WriteHeader(
+								http.StatusInternalServerError,
+							)
+
+							return
+						}
+
+						if string(body) != tt.input {
+							t.Error("upstream request body changed")
+						}
+
+						if r.Method != http.MethodPost {
+							t.Errorf(
+								"unexpected method: %q",
+								r.Method,
+							)
+						}
+
+						if r.URL.Path != "/v1/chat/completions" {
+							t.Errorf(
+								"unexpected path: %q",
+								r.URL.Path,
+							)
+						}
+
+						if r.ContentLength != int64(
+							tt.declaredLength,
+						) {
+							t.Errorf(
+								"unexpected content length: %d",
+								r.ContentLength,
+							)
+						}
+
+						if r.Header.Get(
+							"X-Request-Metadata",
+						) != "preserve-me" {
+							t.Error("request metadata not preserved")
+						}
+
+						w.Header().Set(
+							"Content-Type",
+							"application/json",
+						)
+
+						w.Header().Set(
+							"X-Upstream-Metadata",
+							"preserve-me",
+						)
+
+						w.Header().Set(
+							"ETag",
+							`"original-representation"`,
+						)
+
+						w.Header().Set(
+							"Content-Length",
+							strconv.Itoa(
+								len(gatewayTestUpstreamBody),
+							),
+						)
+
+						w.WriteHeader(http.StatusOK)
+
+						_, err = io.WriteString(
+							w,
+							gatewayTestUpstreamBody,
+						)
+
+						if err != nil {
+							t.Errorf(
+								"upstream response write failed: %v",
+								err,
+							)
+						}
+					},
+				),
+			)
+
+			defer upstream.Close()
+
+			upstreamURL, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			gateway := httptest.NewServer(
+				newGatewayHandler(
+					upstreamURL,
+					NormalizationCompatibility,
+				),
+			)
+
+			defer gateway.Close()
+
+			address, err := net.ResolveTCPAddr(
+				"tcp",
+				gateway.Listener.Addr().String(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			conn, err := net.DialTCP(
+				"tcp",
+				nil,
+				address,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer conn.Close()
+
+			if err := conn.SetDeadline(
+				time.Now().Add(5 * time.Second),
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			rawRequest := strings.Join(
+				[]string{
+					"POST /v1/chat/completions HTTP/1.1",
+					"Host: " + address.String(),
+					"Content-Type: application/json",
+					"Content-Length: " +
+						strconv.Itoa(tt.declaredLength),
+					"X-Request-Metadata: preserve-me",
+					"Connection: close",
+					"",
+					"",
+				},
+				"\r\n",
+			) + tt.input
+
+			n, err := io.WriteString(conn, rawRequest)
+			if err != nil {
+				t.Fatalf(
+					"cannot transmit request: %v",
+					err,
+				)
+			}
+
+			if n != len(rawRequest) {
+				t.Fatalf(
+					"incomplete write: %d/%d",
+					n,
+					len(rawRequest),
+				)
+			}
+
+			// Signal EOF for incomplete representations.
+			// Keep the receiving direction available.
+			if len(tt.input) < tt.declaredLength {
+				if err := conn.CloseWrite(); err != nil {
+					t.Fatalf(
+						"cannot half-close connection: %v",
+						err,
+					)
+				}
+			}
+
+			response, err := http.ReadResponse(
+				bufio.NewReader(conn),
+				nil,
+			)
+			if err != nil {
+				t.Fatalf(
+					"cannot read gateway response: %v",
+					err,
+				)
+			}
+
+			defer response.Body.Close()
+
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatalf(
+					"cannot consume gateway response: %v",
+					err,
+				)
+			}
+
+			if response.StatusCode != tt.wantStatus {
+				t.Errorf(
+					"want status %d, got %d",
+					tt.wantStatus,
+					response.StatusCode,
+				)
+			}
+
+			if calls := upstreamCalls.Load(); calls != tt.wantUpstream {
+				t.Errorf(
+					"want upstream calls %d, got %d",
+					tt.wantUpstream,
+					calls,
+				)
+			}
+
+			if tt.wantStatus == http.StatusBadRequest {
+				if string(body) != "Cannot read request body\n" {
+					t.Errorf(
+						"unexpected error response: %q",
+						body,
+					)
+				}
+
+				if response.Header.Get(
+					"X-Upstream-Metadata",
+				) != "" {
+					t.Error("unexpected upstream metadata")
+				}
+
+				if response.Header.Get("ETag") != "" {
+					t.Error("unexpected upstream ETag")
+				}
+			} else {
+				if response.Header.Get(
+					"X-Upstream-Metadata",
+				) != "preserve-me" {
+					t.Error("upstream metadata not preserved")
+				}
+
+				if response.ContentLength != int64(len(body)) {
+					t.Error("response content length mismatch")
+				}
+
+				if tt.wantTransform {
+					assertTransformedResponse(
+						t,
+						[]byte(gatewayTestUpstreamBody),
+						body,
+						[]int{0},
+					)
+
+					if response.Header.Get("ETag") != "" {
+						t.Error("original ETag retained")
+					}
+				} else {
+					if string(body) != gatewayTestUpstreamBody {
+						t.Error("original response body changed")
+					}
+
+					if response.Header.Get("ETag") !=
+						`"original-representation"` {
+						t.Error("original ETag not preserved")
+					}
+				}
+			}
+
+			t.Logf(
+				"Transmitted=%d declared=%d upstream=%d status=%d response=%d bytes",
+				len(tt.input),
+				tt.declaredLength,
+				upstreamCalls.Load(),
+				response.StatusCode,
+				len(body),
 			)
 		})
 	}
