@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2670,9 +2671,16 @@ func TestModifyResponseReadFailure(t *testing.T) {
 				t.Error("original body was not read")
 			}
 
-			if body.closeCalls != 1 {
+			wantCloseCalls := 1
+
+			if tt.readErr != nil {
+				wantCloseCalls = 0
+			}
+
+			if body.closeCalls != wantCloseCalls {
 				t.Errorf(
-					"want one body close, got %d",
+					"want %d body close calls, got %d",
+					wantCloseCalls,
 					body.closeCalls,
 				)
 			}
@@ -2717,6 +2725,22 @@ func TestModifyResponseReadFailure(t *testing.T) {
 					)
 				}
 
+				closeErr := response.Body.Close()
+
+				if closeErr != tt.closeErr {
+					t.Errorf(
+						"want close error %v, got %v",
+						tt.closeErr,
+						closeErr,
+					)
+				}
+
+				if body.closeCalls != 1 {
+					t.Errorf(
+						"want exactly one close after caller cleanup, got %d",
+						body.closeCalls,
+					)
+				}
 				return
 			}
 
@@ -2785,6 +2809,182 @@ func TestModifyResponseReadFailure(t *testing.T) {
 				[]byte(completeBody),
 				transformed,
 				[]int{0},
+			)
+		})
+	}
+}
+
+func TestReverseProxyResponseBodyOwnership(t *testing.T) {
+	tests := []struct {
+		name           string
+		readErr        error
+		closeErr       error
+		responseHeader http.Header
+		wantStatus     int
+	}{
+		{
+			name:       "Successful_normalization",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "Normalization_read_failure",
+			readErr:    io.ErrUnexpectedEOF,
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "Read_and_close_failure",
+			readErr:    io.ErrUnexpectedEOF,
+			closeErr:   errors.New("body close failed"),
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name: "Protected_response",
+			responseHeader: http.Header{
+				"Cache-Control": {"no-transform"},
+			},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name: "Forwarding_rejection",
+			responseHeader: http.Header{
+				"Connection":       {"Content-Encoding"},
+				"Content-Encoding": {"gzip"},
+			},
+			wantStatus: http.StatusBadGateway,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reader io.Reader = strings.NewReader(
+				gatewayTestUpstreamBody,
+			)
+
+			if tt.readErr != nil {
+				reader = &failingReader{
+					reader:  reader,
+					readErr: tt.readErr,
+				}
+			}
+
+			body := &failingCloseBody{
+				trackedRequestBody: trackedRequestBody{
+					reader: reader,
+				},
+				closeErr: tt.closeErr,
+			}
+
+			upstreamURL, err := url.Parse(
+				"http://upstream.example",
+			)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			proxy := newReverseProxy(
+				upstreamURL,
+				NormalizationCompatibility,
+			)
+
+			transportCalls := 0
+
+			proxy.Transport = &protectiveTransport{
+				next: roundTripperFunc(
+					func(r *http.Request) (*http.Response, error) {
+						transportCalls++
+
+						header := http.Header{
+							"Content-Type": {
+								"application/json",
+							},
+							"Etag": {
+								`"original-representation"`,
+							},
+							"X-Upstream-Metadata": {
+								"preserve-me",
+							},
+						}
+
+						for name, values := range tt.responseHeader {
+							for _, value := range values {
+								header.Add(name, value)
+							}
+						}
+
+						header.Set(
+							"Content-Length",
+							strconv.Itoa(
+								len(gatewayTestUpstreamBody),
+							),
+						)
+
+						return &http.Response{
+							Status:     "200 OK",
+							StatusCode: http.StatusOK,
+							Proto:      "HTTP/1.1",
+							ProtoMajor: 1,
+							ProtoMinor: 1,
+							Header:     header,
+							Body:       body,
+							ContentLength: int64(
+								len(gatewayTestUpstreamBody),
+							),
+							Request: r,
+						}, nil
+					},
+				),
+			}
+
+			handler := inspectRequest(proxy)
+
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/v1/chat/completions",
+				strings.NewReader(gatewayTestRequestBody),
+			)
+
+			request.Header.Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			recorder := httptest.NewRecorder()
+
+			handler.ServeHTTP(recorder, request)
+
+			response := recorder.Result()
+
+			defer response.Body.Close()
+
+			if transportCalls != 1 {
+				t.Errorf(
+					"want one transport call, got %d",
+					transportCalls,
+				)
+			}
+
+			if response.StatusCode != tt.wantStatus {
+				t.Errorf(
+					"want status %d, got %d",
+					tt.wantStatus,
+					response.StatusCode,
+				)
+			}
+
+			if body.closeCalls != 1 {
+				t.Errorf(
+					"want exactly one original body close, got %d",
+					body.closeCalls,
+				)
+			}
+
+			t.Logf(
+				"status=%d transport_calls=%d body_reads=%d body_closes=%d",
+				response.StatusCode,
+				transportCalls,
+				body.readCalls,
+				body.closeCalls,
 			)
 		})
 	}

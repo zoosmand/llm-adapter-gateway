@@ -208,11 +208,13 @@ func modifyResponse(
 
 	// Read the original response body.
 	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
 
 	if err != nil {
+		// ReverseProxy closes the original body on callback failure.
 		return err
 	}
+
+	resp.Body.Close()
 
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 

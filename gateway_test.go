@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -3926,6 +3927,204 @@ func TestGatewayEndToEndPassThroughReadFailure(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestGatewayEndToEndHealth(t *testing.T) {
+	var upstreamCalls atomic.Int32
+
+	upstream := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalls.Add(1)
+
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+		),
+	)
+
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gateway := httptest.NewServer(
+		newGatewayHandler(
+			upstreamURL,
+			NormalizationCompatibility,
+		),
+	)
+
+	defer gateway.Close()
+
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+	}
+
+	defer client.CloseIdleConnections()
+
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+		wantJSON   bool
+	}{
+		{
+			name:       "GET_health",
+			method:     http.MethodGet,
+			path:       "/health",
+			wantStatus: http.StatusOK,
+			wantJSON:   true,
+		},
+		{
+			name:       "HEAD_health",
+			method:     http.MethodHead,
+			path:       "/health",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "POST_health",
+			method:     http.MethodPost,
+			path:       "/health",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+		{
+			name:       "PUT_health",
+			method:     http.MethodPut,
+			path:       "/health",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+		{
+			name:       "DELETE_health",
+			method:     http.MethodDelete,
+			path:       "/health",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+		{
+			name:       "Trailing_slash",
+			method:     http.MethodGet,
+			path:       "/health/",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "Query_parameters",
+			method:     http.MethodGet,
+			path:       "/health?probe=liveness",
+			wantStatus: http.StatusOK,
+			wantJSON:   true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request, err := http.NewRequest(
+				tt.method,
+				gateway.URL+tt.path,
+				nil,
+			)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			response, err := client.Do(request)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer response.Body.Close()
+
+			body, err := io.ReadAll(response.Body)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if response.StatusCode != tt.wantStatus {
+				t.Errorf(
+					"want status %d, got %d",
+					tt.wantStatus,
+					response.StatusCode,
+				)
+			}
+
+			if tt.wantStatus == http.StatusOK {
+				if got := response.Header.Get(
+					"Content-Type",
+				); got != "application/json" {
+					t.Errorf(
+						"want application/json, got %q",
+						got,
+					)
+				}
+			}
+
+			if tt.wantJSON {
+				var health map[string]string
+
+				if err := json.Unmarshal(body, &health); err != nil {
+					t.Fatalf(
+						"cannot decode health response: %v",
+						err,
+					)
+				}
+
+				expected := map[string]string{
+					"service": "llm-adapter-gateway",
+					"status":  "ok",
+				}
+
+				if !reflect.DeepEqual(health, expected) {
+					t.Errorf(
+						"want health response %v, got %v",
+						expected,
+						health,
+					)
+				}
+			}
+
+			if tt.method == http.MethodHead {
+				if len(body) != 0 {
+					t.Errorf(
+						"HEAD response must be empty, got %d bytes",
+						len(body),
+					)
+				}
+			}
+
+			if tt.wantStatus == http.StatusMethodNotAllowed {
+				if got := response.Header.Get(
+					"Allow",
+				); got != "GET, HEAD" {
+					t.Errorf(
+						"want Allow header %q, got %q",
+						"GET, HEAD",
+						got,
+					)
+				}
+			}
+
+			if got := upstreamCalls.Load(); got != 0 {
+				t.Errorf(
+					"health endpoint contacted upstream %d times",
+					got,
+				)
+			}
+
+			t.Logf(
+				"method=%s path=%s status=%d body_bytes=%d upstream_calls=%d",
+				tt.method,
+				tt.path,
+				response.StatusCode,
+				len(body),
+				upstreamCalls.Load(),
+			)
 		})
 	}
 }

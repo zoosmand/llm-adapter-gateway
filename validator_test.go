@@ -557,3 +557,568 @@ func TestValidateChoiceEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateToolCall(t *testing.T) {
+	validRequest := &ChatCompletionRequest{
+		Tools: []Tool{
+			{
+				Type: "function",
+				Function: ToolDefinition{
+					Name: "bash",
+				},
+			},
+		},
+	}
+
+	validCandidate := &ToolCallCandidate{
+		Name: "bash",
+	}
+
+	tests := []struct {
+		name      string
+		candidate *ToolCallCandidate
+		request   *ChatCompletionRequest
+		wantErr   string
+	}{
+		{
+			name:    "Missing_candidate",
+			request: validRequest,
+			wantErr: "missing tool call candidate",
+		},
+		{
+			name:    "Missing_candidate_and_request",
+			wantErr: "missing tool call candidate",
+		},
+		{
+			name:      "Empty_tool_name",
+			candidate: &ToolCallCandidate{},
+			request:   validRequest,
+			wantErr:   "empty tool name",
+		},
+		{
+			name:      "Empty_name_and_missing_request",
+			candidate: &ToolCallCandidate{},
+			wantErr:   "empty tool name",
+		},
+		{
+			name:      "Missing_request",
+			candidate: validCandidate,
+			wantErr:   "missing request context",
+		},
+		{
+			name:      "Empty_tools_list",
+			candidate: validCandidate,
+			request:   &ChatCompletionRequest{},
+			wantErr:   "unknown tool: bash",
+		},
+		{
+			name: "Unknown_tool",
+			candidate: &ToolCallCandidate{
+				Name: "python",
+			},
+			request: validRequest,
+			wantErr: "unknown tool: python",
+		},
+		{
+			name:      "Incorrect_tool_type",
+			candidate: validCandidate,
+			request: &ChatCompletionRequest{
+				Tools: []Tool{
+					{
+						Type: "custom",
+						Function: ToolDefinition{
+							Name: "bash",
+						},
+					},
+				},
+			},
+			wantErr: "unknown tool: bash",
+		},
+		{
+			name: "Case_sensitive_name",
+			candidate: &ToolCallCandidate{
+				Name: "Bash",
+			},
+			request: validRequest,
+			wantErr: "unknown tool: Bash",
+		},
+		{
+			name:      "Valid_tool",
+			candidate: validCandidate,
+			request:   validRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateToolCall(
+				tt.candidate,
+				tt.request,
+			)
+
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf(
+						"unexpected error: %v",
+						err,
+					)
+				}
+
+				return
+			}
+
+			if err == nil {
+				t.Fatalf(
+					"expected error %q, got nil",
+					tt.wantErr,
+				)
+			}
+
+			if err.Error() != tt.wantErr {
+				t.Errorf(
+					"want error %q, got %q",
+					tt.wantErr,
+					err.Error(),
+				)
+			}
+		})
+	}
+}
+
+func TestValidateToolChoice(t *testing.T) {
+	candidate := &ToolCallCandidate{
+		Name: "bash",
+	}
+
+	tests := []struct {
+		name        string
+		toolChoice  json.RawMessage
+		noCandidate bool
+		noRequest   bool
+		wantErr     string
+		matchPrefix bool
+	}{
+		{
+			name:        "Missing_candidate",
+			noCandidate: true,
+			wantErr:     "missing candidate or request",
+		},
+		{
+			name:      "Missing_request",
+			noRequest: true,
+			wantErr:   "missing candidate or request",
+		},
+		{
+			name:        "Missing_candidate_and_request",
+			noCandidate: true,
+			noRequest:   true,
+			wantErr:     "missing candidate or request",
+		},
+		{
+			name: "Omitted_policy",
+		},
+		{
+			name:       "Null_policy",
+			toolChoice: json.RawMessage(`null`),
+			wantErr:    `unsupported tool choice: ""`,
+		},
+		{
+			name:       "Empty_string",
+			toolChoice: json.RawMessage(`""`),
+			wantErr:    `unsupported tool choice: ""`,
+		},
+		{
+			name:       "Auto_policy",
+			toolChoice: json.RawMessage(`"auto"`),
+		},
+		{
+			name:       "Required_policy",
+			toolChoice: json.RawMessage(`"required"`),
+		},
+		{
+			name:       "Prohibited_policy",
+			toolChoice: json.RawMessage(`"none"`),
+			wantErr:    "tool calls are prohibited",
+		},
+		{
+			name:       "Unsupported_policy",
+			toolChoice: json.RawMessage(`"unsupported"`),
+			wantErr:    `unsupported tool choice: "unsupported"`,
+		},
+		{
+			name:       "Case_sensitive_policy",
+			toolChoice: json.RawMessage(`"AUTO"`),
+			wantErr:    `unsupported tool choice: "AUTO"`,
+		},
+		{
+			name:        "Boolean_policy",
+			toolChoice:  json.RawMessage(`true`),
+			wantErr:     "invalid tool choice:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Numeric_policy",
+			toolChoice:  json.RawMessage(`42`),
+			wantErr:     "invalid tool choice:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Array_policy",
+			toolChoice:  json.RawMessage(`[]`),
+			wantErr:     "invalid tool choice:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Empty_object",
+			toolChoice:  json.RawMessage(`{}`),
+			wantErr:     "invalid tool choice:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Malformed_JSON",
+			toolChoice:  json.RawMessage(`{"type":`),
+			wantErr:     "invalid tool choice:",
+			matchPrefix: true,
+		},
+		{
+			name: "Matching_named_function",
+			toolChoice: json.RawMessage(`{
+                "type": "function",
+                "function": {
+                    "name": "bash"
+                }
+            }`),
+		},
+		{
+			name: "Different_named_function",
+			toolChoice: json.RawMessage(`{
+                "type": "function",
+                "function": {
+                    "name": "python"
+                }
+            }`),
+			wantErr: `expected tool "python", received "bash"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			currentCandidate := candidate
+
+			request := &ChatCompletionRequest{
+				ToolChoice: tt.toolChoice,
+			}
+
+			if tt.noCandidate {
+				currentCandidate = nil
+			}
+
+			if tt.noRequest {
+				request = nil
+			}
+
+			err := validateToolChoice(
+				currentCandidate,
+				request,
+			)
+
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				return
+			}
+
+			if err == nil {
+				t.Fatalf(
+					"expected error %q, got nil",
+					tt.wantErr,
+				)
+			}
+
+			if tt.matchPrefix {
+				if !strings.HasPrefix(
+					err.Error(),
+					tt.wantErr,
+				) {
+					t.Errorf(
+						"want error prefix %q, got %q",
+						tt.wantErr,
+						err.Error(),
+					)
+				}
+
+				return
+			}
+
+			if err.Error() != tt.wantErr {
+				t.Errorf(
+					"want error %q, got %q",
+					tt.wantErr,
+					err.Error(),
+				)
+			}
+		})
+	}
+}
+
+func TestValidateToolArgumentsGuards(t *testing.T) {
+	tests := []struct {
+		name      string
+		candidate *ToolCallCandidate
+		wantErr   string
+	}{
+		{
+			name:    "Missing_candidate",
+			wantErr: "missing tool call candidate",
+		},
+		{
+			name: "Nil_arguments",
+			candidate: &ToolCallCandidate{
+				Name:      "bash",
+				Arguments: nil,
+			},
+			wantErr: "missing tool arguments",
+		},
+		{
+			name: "Empty_arguments",
+			candidate: &ToolCallCandidate{
+				Name:      "bash",
+				Arguments: json.RawMessage{},
+			},
+			wantErr: "missing tool arguments",
+		},
+		{
+			name: "Empty_object",
+			candidate: &ToolCallCandidate{
+				Name:      "bash",
+				Arguments: json.RawMessage(`{}`),
+			},
+		},
+		{
+			name: "Valid_arguments",
+			candidate: &ToolCallCandidate{
+				Name: "bash",
+				Arguments: json.RawMessage(
+					`{"command":"ls -la"}`,
+				),
+			},
+		},
+		{
+			name: "Valid_arguments_without_tool_name",
+			candidate: &ToolCallCandidate{
+				Arguments: json.RawMessage(
+					`{"command":"ls -la"}`,
+				),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateToolArguments(tt.candidate)
+
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf(
+						"unexpected error: %v",
+						err,
+					)
+				}
+
+				return
+			}
+
+			if err == nil {
+				t.Fatalf(
+					"expected error %q, got nil",
+					tt.wantErr,
+				)
+			}
+
+			if err.Error() != tt.wantErr {
+				t.Errorf(
+					"want error %q, got %q",
+					tt.wantErr,
+					err.Error(),
+				)
+			}
+		})
+	}
+}
+
+func TestValidateToolSchemaGuards(t *testing.T) {
+	candidate := &ToolCallCandidate{
+		Name:      "bash",
+		Arguments: json.RawMessage(`{}`),
+	}
+
+	validSchema := json.RawMessage(`{
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }`)
+
+	tests := []struct {
+		name        string
+		parameters  json.RawMessage
+		noCandidate bool
+		noRequest   bool
+		unknownTool bool
+		wantErr     string
+		matchPrefix bool
+	}{
+		{
+			name:        "Missing_candidate",
+			parameters:  validSchema,
+			noCandidate: true,
+			wantErr:     "missing tool call candidate",
+		},
+		{
+			name:        "Missing_candidate_and_request",
+			noCandidate: true,
+			noRequest:   true,
+			wantErr:     "missing tool call candidate",
+		},
+		{
+			name:      "Missing_request",
+			noRequest: true,
+			wantErr:   "missing request context",
+		},
+		{
+			name:        "Unknown_tool",
+			parameters:  validSchema,
+			unknownTool: true,
+			wantErr:     "unknown tool: bash",
+		},
+		{
+			name:        "Missing_schema",
+			parameters:  nil,
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Empty_schema_representation",
+			parameters:  json.RawMessage{},
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Null_schema",
+			parameters:  json.RawMessage(`null`),
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Array_schema",
+			parameters:  json.RawMessage(`[]`),
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name:        "Malformed_schema",
+			parameters:  json.RawMessage(`{"type":`),
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name: "Duplicate_schema_keys",
+			parameters: json.RawMessage(`{
+                "type": "object",
+                "type": "array"
+            }`),
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name: "Unsupported_schema_keyword",
+			parameters: json.RawMessage(`{
+                "type": "object",
+                "unsupported": true
+            }`),
+			wantErr:     "cannot parse tool schema:",
+			matchPrefix: true,
+		},
+		{
+			name:       "Valid_schema",
+			parameters: validSchema,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			currentCandidate := candidate
+
+			request := &ChatCompletionRequest{
+				Tools: []Tool{
+					{
+						Type: "function",
+						Function: ToolDefinition{
+							Name:       "bash",
+							Parameters: tt.parameters,
+						},
+					},
+				},
+			}
+
+			if tt.noCandidate {
+				currentCandidate = nil
+			}
+
+			if tt.unknownTool {
+				request.Tools[0].Function.Name = "python"
+			}
+
+			if tt.noRequest {
+				request = nil
+			}
+
+			err := validateToolSchema(
+				currentCandidate,
+				request,
+			)
+
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf(
+						"unexpected error: %v",
+						err,
+					)
+				}
+
+				return
+			}
+
+			if err == nil {
+				t.Fatalf(
+					"expected error %q, got nil",
+					tt.wantErr,
+				)
+			}
+
+			if tt.matchPrefix {
+				if !strings.HasPrefix(
+					err.Error(),
+					tt.wantErr,
+				) {
+					t.Errorf(
+						"want error prefix %q, got %q",
+						tt.wantErr,
+						err.Error(),
+					)
+				}
+
+				return
+			}
+
+			if err.Error() != tt.wantErr {
+				t.Errorf(
+					"want error %q, got %q",
+					tt.wantErr,
+					err.Error(),
+				)
+			}
+		})
+	}
+}
