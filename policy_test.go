@@ -1,9 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
-	"encoding/json"
 )
 
 func TestNormalizationModeValidate(t *testing.T) {

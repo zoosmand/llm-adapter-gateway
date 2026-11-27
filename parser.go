@@ -44,7 +44,7 @@ func extractMarkdownJSON(content string) (string, bool) {
 	if !strings.HasSuffix(content, "\n"+fence) {
 		return "", false
 	}
-	
+
 	header, payload, found := strings.Cut(content, "\n")
 
 	if !found {
@@ -138,6 +138,6 @@ func validateRawToolCall(data json.RawMessage) error {
 	if err := validateJSONType("object", fields["arguments"]); err != nil {
 		return fmt.Errorf("invalid tool call arguments: %w", err)
 	}
-	
+
 	return nil
 }

@@ -149,7 +149,7 @@ func validateRawChoice(data json.RawMessage) error {
 			)
 		}
 	}
-	
+
 	if err := validateChoiceIndex(fields["index"]); err != nil {
 		return err
 	}
@@ -320,7 +320,7 @@ func validateRawNativeToolCall(data json.RawMessage) error {
 			"invalid native tool call type: %w",
 			err,
 		)
-	}	
+	}
 
 	if err := validateRawNativeToolFunction(
 		fields["function"],

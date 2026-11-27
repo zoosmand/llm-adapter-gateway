@@ -1,10 +1,10 @@
 package main
 
 import (
-    "encoding/json"
-    "io"
-    "strings"
-    "testing"
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
 )
 
 func TestAdditionalProperties(t *testing.T) {
@@ -1090,28 +1090,28 @@ func TestValidateSchemaKeyword(t *testing.T) {
 }
 
 func TestExploreJSONTokens(t *testing.T) {
-    data := `{
+	data := `{
         "type": "integer",
         "type": "string"
     }`
 
-    decoder := json.NewDecoder(
-        strings.NewReader(data),
-    )
+	decoder := json.NewDecoder(
+		strings.NewReader(data),
+	)
 
-    for {
-        token, err := decoder.Token()
+	for {
+		token, err := decoder.Token()
 
-        if err == io.EOF {
-            break
-        }
+		if err == io.EOF {
+			break
+		}
 
-        if err != nil {
-            t.Fatal(err)
-        }
+		if err != nil {
+			t.Fatal(err)
+		}
 
-        t.Logf("Token: %v, Go type: %T", token, token)
-    }
+		t.Logf("Token: %v, Go type: %T", token, token)
+	}
 }
 
 func TestExploreJSONObject(t *testing.T) {
@@ -1243,7 +1243,7 @@ func TestValidateUniqueObjectKeys(t *testing.T) {
 			name:      "trailing malformed data",
 			data:      `{"type":"string"} garbage`,
 			wantError: true,
-		},	
+		},
 	}
 
 	for _, tt := range tests {

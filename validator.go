@@ -1,10 +1,10 @@
 package main
 
 import (
-	"strings"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"log"
+	"strings"
 )
 
 func validateToolCall(
@@ -184,7 +184,7 @@ func validateCandidate(
 	if err := validateToolArguments(candidate); err != nil {
 		return fmt.Errorf("tool arguments: %w", err)
 	}
-	
+
 	if err := validateToolSchema(candidate, request); err != nil {
 		return fmt.Errorf("tool schema: %w", err)
 	}

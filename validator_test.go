@@ -1,11 +1,10 @@
 package main
 
 import (
-    "encoding/json"
-    "strings"
-    "testing"
+	"encoding/json"
+	"strings"
+	"testing"
 )
-
 
 func TestValidateToolSchemaSemantic(t *testing.T) {
 	tests := []struct {
