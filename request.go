@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"fmt"
 	"strings"
 )
 
@@ -16,6 +16,17 @@ func inspectRequest(next http.Handler) http.Handler {
 
 		if r.Method != http.MethodPost ||
 			r.URL.Path != "/v1/chat/completions" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if hasNoTransformDirective(
+			r.Header.Values("Cache-Control"),
+		) {
+			log.Printf(
+				"Request normalization skipped: original Cache-Control prohibits transformation",
+			)
+
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -43,7 +54,7 @@ func inspectRequest(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		
+
 		// Decode the request.
 		var completion ChatCompletionRequest
 
@@ -381,4 +392,3 @@ func validateRawTools(data json.RawMessage) error {
 
 	return nil
 }
-

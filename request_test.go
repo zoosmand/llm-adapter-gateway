@@ -1,13 +1,35 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
-	"encoding/json"
 )
+
+type trackedRequestBody struct {
+	reader     io.Reader
+	readCalls  int
+	closeCalls int
+}
+
+func (b *trackedRequestBody) Read(
+	p []byte,
+) (int, error) {
+	b.readCalls++
+
+	return b.reader.Read(p)
+}
+
+func (b *trackedRequestBody) Close() error {
+	b.closeCalls++
+
+	return nil
+}
 
 func TestInspectRequestJSONIntegrity(t *testing.T) {
 	tests := []struct {
@@ -76,8 +98,7 @@ func TestInspectRequestJSONIntegrity(t *testing.T) {
 					}
 
 					_, ok := r.Context().
-						Value(requestContextKey).
-						(*ChatCompletionRequest)
+						Value(requestContextKey).(*ChatCompletionRequest)
 
 					if ok != tt.wantContext {
 						t.Errorf("expected context presence %t, got %t",
@@ -1922,8 +1943,7 @@ func TestInspectRequestRawValidation(t *testing.T) {
 					}
 
 					completion, exists := r.Context().
-						Value(requestContextKey).
-						(*ChatCompletionRequest)
+						Value(requestContextKey).(*ChatCompletionRequest)
 
 					if exists != tt.wantContext {
 						t.Errorf(
@@ -1974,4 +1994,558 @@ func TestInspectRequestRawValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInspectRequestOriginalCacheControl(
+	t *testing.T,
+) {
+	tests := []struct {
+		name         string
+		cacheControl []string
+		connection   string
+	}{
+		{
+			name: "Ordinary_prohibition",
+			cacheControl: []string{
+				"no-transform",
+			},
+		},
+		{
+			name: "Multiple_directives",
+			cacheControl: []string{
+				"private, no-transform",
+			},
+		},
+		{
+			name: "Multiple_header_values",
+			cacheControl: []string{
+				"max-age=60",
+				"no-transform",
+			},
+		},
+		{
+			name: "Case_insensitive_directive",
+			cacheControl: []string{
+				"NO-TRANSFORM",
+			},
+		},
+		{
+			name: "Malformed_quoted_directive",
+			cacheControl: []string{
+				`extension="unterminated`,
+			},
+		},
+		{
+			name: "Connection_nominated_protection",
+			cacheControl: []string{
+				"no-transform",
+			},
+			connection: "Cache-Control",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := &trackedRequestBody{
+				reader: strings.NewReader(
+					gatewayTestRequestBody,
+				),
+			}
+
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/v1/chat/completions",
+				body,
+			)
+
+			request.ContentLength = int64(
+				len(gatewayTestRequestBody),
+			)
+
+			request.Header.Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			for _, value := range tt.cacheControl {
+				request.Header.Add(
+					"Cache-Control",
+					value,
+				)
+			}
+
+			if tt.connection != "" {
+				request.Header.Set(
+					"Connection",
+					tt.connection,
+				)
+			}
+
+			originalHeaders := request.Header.Clone()
+			originalLength := request.ContentLength
+
+			downstreamCalls := 0
+
+			next := http.HandlerFunc(func(
+				w http.ResponseWriter,
+				r *http.Request,
+			) {
+				downstreamCalls++
+
+				if r != request {
+					t.Error("original request was replaced")
+				}
+
+				if r.Body != body {
+					t.Error("original request body was replaced")
+				}
+
+				if body.readCalls != 0 {
+					t.Errorf(
+						"middleware performed %d body reads",
+						body.readCalls,
+					)
+				}
+
+				if body.closeCalls != 0 {
+					t.Errorf(
+						"middleware performed %d body closes",
+						body.closeCalls,
+					)
+				}
+
+				if r.Context().Value(requestContextKey) != nil {
+					t.Error("normalization context was attached")
+				}
+
+				if !reflect.DeepEqual(
+					r.Header,
+					originalHeaders,
+				) {
+					t.Error("request headers changed")
+				}
+
+				if r.ContentLength != originalLength {
+					t.Error("request ContentLength changed")
+				}
+
+				data, err := io.ReadAll(r.Body)
+
+				if err != nil {
+					t.Fatalf(
+						"cannot read forwarded body: %v",
+						err,
+					)
+				}
+
+				if string(data) != gatewayTestRequestBody {
+					t.Error("forwarded request body changed")
+				}
+
+				if err := r.Body.Close(); err != nil {
+					t.Fatalf(
+						"cannot close forwarded body: %v",
+						err,
+					)
+				}
+
+				w.WriteHeader(http.StatusNoContent)
+			})
+
+			handler := inspectRequest(next)
+
+			recorder := httptest.NewRecorder()
+
+			handler.ServeHTTP(recorder, request)
+
+			if downstreamCalls != 1 {
+				t.Errorf(
+					"expected one downstream invocation, got %d",
+					downstreamCalls,
+				)
+			}
+
+			if recorder.Code != http.StatusNoContent {
+				t.Errorf(
+					"unexpected status: %d",
+					recorder.Code,
+				)
+			}
+
+			if body.readCalls == 0 {
+				t.Error("downstream handler did not read body")
+			}
+
+			if body.closeCalls != 1 {
+				t.Errorf(
+					"expected one downstream body close, got %d",
+					body.closeCalls,
+				)
+			}
+
+			if !reflect.DeepEqual(
+				request.Header,
+				originalHeaders,
+			) {
+				t.Error("original request headers changed")
+			}
+		})
+	}
+}
+
+func TestValidateOriginalResponseProtection(
+    t *testing.T,
+) {
+    tests := []struct {
+        name         string
+        nilResponse  bool
+        header       http.Header
+        trailer      http.Header
+        uncompressed bool
+        wantError    string
+    }{
+        {
+            name:        "Nil_response",
+            nilResponse: true,
+            wantError:   "HTTP response is nil",
+        },
+        {
+            name: "Nil_headers",
+        },
+        {
+            name:   "Empty_headers",
+            header: http.Header{},
+        },
+        {
+            name: "Ordinary_response",
+            header: http.Header{
+                "Content-Type": {"application/json"},
+            },
+        },
+        {
+            name: "Removable_and_unrelated_metadata",
+            header: http.Header{
+                "Etag":                {`"original"`},
+                "Content-Digest":      {"sha-256=:example:"},
+                "Accept-Ranges":       {"bytes"},
+                "X-Upstream-Metadata": {"preserve-me"},
+            },
+        },
+        {
+            name:         "Automatically_decompressed",
+            uncompressed: true,
+            wantError: "upstream response automatically decompressed",
+        },
+        {
+            name: "Gzip_encoding",
+            header: http.Header{
+                "Content-Encoding": {"gzip"},
+            },
+            wantError: `upstream Content-Encoding="gzip"`,
+        },
+        {
+            name: "Multiple_encodings",
+            header: http.Header{
+                "Content-Encoding": {"gzip", "br"},
+            },
+            wantError: `upstream Content-Encoding="gzip"`,
+        },
+        {
+            name: "Empty_first_encoding",
+            header: http.Header{
+                "Content-Encoding": {"", "gzip"},
+            },
+            wantError: `upstream Content-Encoding="gzip"`,
+        },
+        {
+            name: "Empty_encoding",
+            header: http.Header{
+                "Content-Encoding": {""},
+            },
+        },
+        {
+            name: "Connection_nominated_encoding",
+            header: http.Header{
+                "Content-Encoding": {"gzip"},
+                "Connection":       {"Content-Encoding"},
+            },
+            wantError: `upstream Content-Encoding="gzip"`,
+        },
+        {
+            name: "Response_no_transform",
+            header: http.Header{
+                "Cache-Control": {"no-transform"},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+        {
+            name: "Multiple_cache_directives",
+            header: http.Header{
+                "Cache-Control": {"private, no-transform"},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+        {
+            name: "Multiple_cache_values",
+            header: http.Header{
+                "Cache-Control": {"private", "no-transform"},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+        {
+            name: "Malformed_cache_control",
+            header: http.Header{
+                "Cache-Control": {`extension="unterminated`},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+        {
+            name: "Permitted_cache_directives",
+            header: http.Header{
+                "Cache-Control": {"private, max-age=60"},
+            },
+        },
+        {
+            name: "Connection_nominated_no_transform",
+            header: http.Header{
+                "Cache-Control": {"no-transform"},
+                "Connection":    {"Cache-Control"},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+        {
+            name: "Signature",
+            header: http.Header{
+                "Signature": {"sig1=:example:"},
+            },
+            wantError: `original response contains incompatible header "Signature"`,
+        },
+        {
+            name: "Empty_signature",
+            header: http.Header{
+                "Signature": {""},
+            },
+            wantError: `original response contains incompatible header "Signature"`,
+        },
+        {
+            name: "Signature_input",
+            header: http.Header{
+                "Signature-Input": {`sig1=("content-type")`},
+            },
+            wantError: `original response contains incompatible header "Signature-Input"`,
+        },
+        {
+            name: "Content_range",
+            header: http.Header{
+                "Content-Range": {"bytes 0-99/100"},
+            },
+            wantError: `original response contains incompatible header "Content-Range"`,
+        },
+        {
+            name: "Trailer_header",
+            header: http.Header{
+                "Trailer": {"Content-Digest"},
+            },
+            wantError: `original response contains incompatible header "Trailer"`,
+        },
+        {
+            name: "Connection_nominated_signature",
+            header: http.Header{
+                "Signature":  {"sig1=:example:"},
+                "Connection": {"Signature"},
+            },
+            wantError: `original response contains incompatible header "Signature"`,
+        },
+        {
+            name: "Announced_trailer",
+            trailer: http.Header{
+                "Content-Digest": nil,
+            },
+            wantError: "original response contains HTTP trailers",
+        },
+        {
+            name: "Populated_trailer",
+            trailer: http.Header{
+                "X-Upstream-Trailer": {"preserve-me"},
+            },
+            wantError: "original response contains HTTP trailers",
+        },
+        {
+            name:         "Decompression_precedence",
+            uncompressed: true,
+            header: http.Header{
+                "Content-Encoding": {"gzip"},
+                "Cache-Control":    {"no-transform"},
+                "Signature":        {"sig1=:example:"},
+            },
+            wantError: "upstream response automatically decompressed",
+        },
+        {
+            name: "Cache_control_precedence",
+            header: http.Header{
+                "Cache-Control": {"no-transform"},
+                "Signature":     {"sig1=:example:"},
+                "Content-Range": {"bytes 0-99/100"},
+            },
+            wantError: "original response Cache-Control prohibits transformation",
+        },
+    }
+
+    for _, tt := range tests {
+        t.Run(tt.name, func(t *testing.T) {
+            var response *http.Response
+
+            if tt.nilResponse {
+                err := validateOriginalResponseProtection(
+                    response,
+                )
+
+                if err == nil {
+                    t.Fatal("expected nil response rejection")
+                }
+
+                if err.Error() != tt.wantError {
+                    t.Errorf(
+                        "want error %q, got %q",
+                        tt.wantError,
+                        err.Error(),
+                    )
+                }
+
+                return
+            }
+
+            const originalBody = `{"original":true}`
+
+            body := &trackedRequestBody{
+                reader: strings.NewReader(originalBody),
+            }
+
+            response = &http.Response{
+                Status:        "200 OK",
+                StatusCode:    http.StatusOK,
+                Proto:         "HTTP/1.1",
+                ProtoMajor:    1,
+                ProtoMinor:    1,
+                Header:        tt.header.Clone(),
+                Trailer:       tt.trailer.Clone(),
+                Body:          body,
+                ContentLength: int64(len(originalBody)),
+                Uncompressed:  tt.uncompressed,
+            }
+
+            original := *response
+
+            originalHeaders := response.Header.Clone()
+            originalTrailers := response.Trailer.Clone()
+
+            originalTransferEncoding := slices.Clone(
+                response.TransferEncoding,
+            )
+
+            err := validateOriginalResponseProtection(
+                response,
+            )
+
+            if tt.wantError == "" {
+                if err != nil {
+                    t.Errorf(
+                        "unexpected rejection: %v",
+                        err,
+                    )
+                }
+            } else {
+                if err == nil {
+                    t.Errorf(
+                        "expected rejection: %q",
+                        tt.wantError,
+                    )
+                } else if err.Error() != tt.wantError {
+                    t.Errorf(
+                        "want error %q, got %q",
+                        tt.wantError,
+                        err.Error(),
+                    )
+                }
+            }
+
+            if response.Body != original.Body {
+                t.Error("response body was replaced")
+            }
+
+            if body.readCalls != 0 {
+                t.Errorf(
+                    "validator performed %d body reads",
+                    body.readCalls,
+                )
+            }
+
+            if body.closeCalls != 0 {
+                t.Errorf(
+                    "validator performed %d body closes",
+                    body.closeCalls,
+                )
+            }
+
+            if !reflect.DeepEqual(
+                response.Header,
+                originalHeaders,
+            ) {
+                t.Error("response headers changed")
+            }
+
+            if !reflect.DeepEqual(
+                response.Trailer,
+                originalTrailers,
+            ) {
+                t.Error("response trailers changed")
+            }
+
+            if !reflect.DeepEqual(
+                response.TransferEncoding,
+                originalTransferEncoding,
+            ) {
+                t.Error("response transfer encoding changed")
+            }
+
+            if response.ContentLength != original.ContentLength {
+                t.Error("response ContentLength changed")
+            }
+
+            if response.StatusCode != original.StatusCode ||
+                response.Status != original.Status {
+
+                t.Error("response status changed")
+            }
+
+            if response.Proto != original.Proto ||
+                response.ProtoMajor != original.ProtoMajor ||
+                response.ProtoMinor != original.ProtoMinor {
+
+                t.Error("response protocol changed")
+            }
+
+            if response.Uncompressed != original.Uncompressed {
+                t.Error("response Uncompressed changed")
+            }
+
+            if response.Request != original.Request {
+                t.Error("associated request changed")
+            }
+
+            data, err := io.ReadAll(response.Body)
+
+            if err != nil {
+                t.Fatal(err)
+            }
+
+            if string(data) != originalBody {
+                t.Error("original response body changed")
+            }
+
+            if err := response.Body.Close(); err != nil {
+                t.Fatal(err)
+            }
+        })
+    }
 }

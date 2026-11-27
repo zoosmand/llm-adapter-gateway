@@ -15,7 +15,10 @@ import (
 
 type contextKey uint8
 
-const requestContextKey contextKey = iota
+const (
+	requestContextKey contextKey = iota
+	responseProtectionContextKey
+)
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -31,15 +34,21 @@ func newReverseProxy(
 	upstream *url.URL,
 	normalizationMode NormalizationMode,
 ) *httputil.ReverseProxy {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+
+	transport.DisableCompression = true
+
 	return &httputil.ReverseProxy{
+		Transport: &protectiveTransport{
+			next: transport,
+		},
+
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
 		},
+
 		ModifyResponse: func(resp *http.Response) error {
-			return modifyResponse(
-				resp,
-				normalizationMode,
-			)
+			return modifyResponse(resp, normalizationMode)
 		},
 	}
 }
@@ -94,6 +103,27 @@ func modifyResponse(
 	resp *http.Response,
 	normalizationMode NormalizationMode,
 ) error {
+	if resp == nil {
+		return fmt.Errorf("HTTP response is nil")
+	}
+
+	if reason := getResponseProtection(resp); reason != "" {
+		log.Printf(
+			"Response normalization skipped: %s",
+			reason,
+		)
+
+		return nil
+	}
+
+	if resp.Request == nil {
+		log.Printf(
+			"Response normalization skipped: associated HTTP request is nil",
+		)
+
+		return nil
+	}
+
 	ctx := resp.Request.Context()
 
 	if resp == nil {
@@ -151,7 +181,20 @@ func modifyResponse(
 	}
 
 	// Skip explicitly compressed responses.
+	if resp.Uncompressed {
+		log.Printf(
+			"Response normalization skipped: upstream response automatically decompressed",
+		)
+
+		return nil
+	}
+
 	if resp.Header.Get("Content-Encoding") != "" {
+		log.Printf(
+			"Response normalization skipped: Content-Encoding=%q",
+			resp.Header.Get("Content-Encoding"),
+		)
+
 		return nil
 	}
 
