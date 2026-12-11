@@ -66,6 +66,17 @@
 - Report the worktree path and branch when it is created.
 - Remove a temporary worktree when it is no longer needed, when requested, or when clearly safe to do so.
 
+## Educational progress records
+
+- At the end of substantial work, create or update a dated progress report in:
+
+  ```text
+  docs/archive/llm-adapter-gateway-progress-YYYY-MM-DD.md
+  ```
+
+- Record the issue and checkpoints, implemented behavior, design decisions, files changed, verification actually performed, learning points, observations versus hypotheses, known limitations, deferred work, and the exact next step.
+- Keep historical progress reports in `docs/archive/` rather than the repository root.
+
 ## Sensitive information
 
 - Protect passwords, tokens, API keys, private keys, credentials, cookies, confidential configuration, and all other sensitive information.

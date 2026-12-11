@@ -7,9 +7,9 @@ This file provides durable context for coding-agent sessions. It is a navigation
 Read, in this order:
 
 1. `docs/DEVELOPMENT_RULES.md`
-2. `SESSION_SUMMARY.md`
+2. `docs/archive/SESSION_SUMMARY.md`
 3. `PROJECT_CONTEXT.md`
-4. The latest `llm-adapter-gateway-progress-YYYY-MM-DD.md` file
+4. The latest `docs/archive/llm-adapter-gateway-progress-YYYY-MM-DD.md` file
 5. `README.md`
 6. The current GitHub issue and pull request, if any, using `gh`
 
@@ -68,7 +68,7 @@ This remains an educational project:
 - Change one experimental variable at a time.
 - Use actual source inspection before making implementation claims.
 - Do not run state-changing commands, install dependencies, restart services, or change configuration without authorization.
-- At the end of substantial work, create or update a dated progress report following the existing naming convention.
+- At the end of substantial work, create or update `docs/archive/llm-adapter-gateway-progress-YYYY-MM-DD.md`.
 
 A progress report should include the issue, starting and ending checkpoints, implemented behavior, design decisions, files changed, verification actually performed, learning points, observations versus hypotheses, limitations, deferred work, and the exact next checkpoint.
 

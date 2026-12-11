@@ -125,33 +125,39 @@ Last reviewed types include `ChatCompletion`, `Choice`, `Message`, `ToolCall`, `
 
 `parseToolCall` checks duplicate keys, validates raw candidate, and decodes name and arguments. Candidate has exactly the fields name and arguments, non-null, name string and arguments object.
 
-### JSON integrity and schema validation
+### validator.go — candidate and choice validation
+
+Candidate validation sequence: validate tool call; validate tool choice; validate arguments; validate tool schema. `findToolDefinition` returns a pointer to the matching function definition in the request slice, not a copy.
+
+Choice eligibility requires assistant role, stop finish reason, no existing calls, and non-null, nonblank content. Only eligible candidates are considered.
+
+### schema.go — JSON integrity and schema validation
 
 `validateUniqueObjectKeys` uses decoder tokens and UseNumber, requires root object, detects duplicate decoded keys recursively in objects and arrays, limits depth to 64 and rejects trailing data. Known-field validation rejects aliases without rejecting unrelated metadata.
 
-Candidate validation sequence: validate tool call; validate tool choice; validate arguments; validate tool schema. `findToolDefinition` returns pointer to matching function definition in request slice, not a copy.
-
 Supported schema subset: type, description, properties, required, additionalProperties, items. Unknown schema keywords rejected; null keyword values rejected. Required names unique; properties and items recursively validated. Types: string, boolean, number, integer, object, array, null; omitted type permitted. Explicit empty type rejected. Object-specific constraints require object type; items requires array type. `additionalProperties` supports boolean or schema. Integer validation uses exact numeric representation (json.Number and big.Rat); consider resource bounds for extreme exponents later.
 
-### response.go — raw response validation and reconstruction
+### response.go — raw response validation
 
 Root choices required non-null array; optional id/model strings; unknown fields retained. Each choice requires nonnegative integer index, string finish_reason, object message. Declared indices unique. Message requires role string; content optional string/null; tool_calls optional non-null array.
 
 Native call validation: nonblank opaque ID, exact uniqueness within message, type function, valid function name, arguments string. Existing native argument strings are not required to contain valid JSON; preservation is not execution validation.
 
-Choice eligibility: assistant role, stop finish reason, no existing calls, non-null nonblank content. Only eligible candidates are considered.
+### transform.go — native call construction and raw response reconstruction
 
 `buildNativeToolCall` generates `call_` plus 32 lowercase hex characters from 16 random bytes; type function; preserves candidate argument JSON as string. `validateTransformationCallIDs` reserves existing IDs and checks generated IDs for collisions across choices.
 
 `transformRawMessage` permits absent or empty existing tool_calls, sets content null and inserts exactly one native call. `transformRawChoice` requires stop, transforms message, sets finish_reason tool_calls. `transformRawResponse` uses raw maps and arrays, validates selected physical positions, reconstructs only selected choices, preserves unrelated fields. Empty plan returns original data. Transformed result must pass duplicate-key and raw response validation before commit.
 
-### protectiveTransport.go — original HTTP representation protection
+### transport.go — original HTTP representation protection
 
 Inspect response before ReverseProxy strips hop-by-hop headers. Reject forwarding if Connection nominates a nonblank Content-Encoding, Content-Type or Content-Range header. Close upstream body on forwarding rejection. Attach protection reason through response request context when normalization is unsafe but forwarding remains valid.
 
-Original response protection checks include automatic decompression, nonempty Content-Encoding, no-transform, Signature, Signature-Input, Content-Range, Trailer headers and trailers. Later eligibility checks protect request and response directives and final trailers. Header presence may be significant even with empty values. Cache-Control parser handles quoted commas and escaped quotes conservatively; malformed quoted directives cause bypass.
+Original response protection checks include automatic decompression, nonempty Content-Encoding, no-transform, Signature, Signature-Input, Content-Range, Trailer headers and trailers.
 
-### HTTP response commit
+### response_http.go — HTTP eligibility and response commit
+
+Later eligibility checks protect request and response no-transform directives, Signature, Signature-Input, Content-Range, Trailer headers, and final trailers. Header presence may be significant even with empty values. The Cache-Control parser handles quoted commas and escaped quotes conservatively; malformed quoted directives cause bypass.
 
 `commitTransformedResponse` replaces body with a bytes reader, updates ContentLength and Content-Length header, initializes header map if needed, clears TransferEncoding, and deletes stale headers: Transfer-Encoding, ETag, Content-MD5, Digest, Content-Digest, Repr-Digest, Last-Modified, Accept-Ranges.
 
