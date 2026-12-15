@@ -303,7 +303,7 @@ See `PROJECT_CONTEXT.md` for detailed architecture, verified checkpoints, and de
 - `docs/archive/SESSION_SUMMARY.md` — durable context for work across sessions.
 - `docs/DEVELOPMENT_RULES.md` — branch, review, publication, and security workflow.
 - `docs/archive/llm-adapter-gateway-progress-*.md` — dated educational development checkpoints.
-- `go-slices-and-shallow-copy.md` — Go study notes produced during development.
+- `docs/archive/go-slices-and-shallow-copy.md` — Go study notes produced during development.
 
 This is an educational engineering project. Changes are developed incrementally, explained, tested, and recorded before production-readiness claims are made.
 
